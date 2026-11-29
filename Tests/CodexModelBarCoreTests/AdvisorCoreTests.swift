@@ -185,7 +185,7 @@ final class AdvisorCoreTests: XCTestCase {
     }
 
     func testGeminiTaskConfigurationResolvesModelAndReasoningLevels() {
-        XCTAssertEqual(GeminiTaskConfiguration.defaultEvaluation.resolvedModelID, "gemini-3.8-flash-medium")
+        XCTAssertEqual(GeminiTaskConfiguration.defaultEvaluation.resolvedModelID, "gemini-4-neon-high")
         XCTAssertEqual(GeminiTaskConfiguration.defaultOptimization.resolvedModelID, "gemini-4-neon-xhigh")
         // 3.8 Flash tops out at high when xhigh is requested.
         XCTAssertEqual(GeminiReasoningLevel.xhigh.resolvedModelID(baseModel: "gemini-3.8-flash"), "gemini-3.8-flash-high")

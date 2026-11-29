@@ -62,7 +62,7 @@ final class AdvisorIntegrationTests: XCTestCase {
             exp.fulfill()
         }
         wait(for: [exp], timeout: 2.0)
-        XCTAssertEqual(client.lastRequest?.configuration.resolvedModelID, "gemini-3.8-flash-medium")
+        XCTAssertEqual(client.lastRequest?.configuration.resolvedModelID, "gemini-4-neon-high")
     }
 
     func testAdvisorServiceOptimizePromptViaMockClient() {
