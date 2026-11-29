@@ -30,6 +30,8 @@ if [[ -z "$SIGN_ID" ]]; then
     SIGN_ID="Developer ID Application:" # Public releases use this signing family; Apple Development would no longer match their Accessibility grant.
   elif security find-identity -v -p codesigning 2>/dev/null | grep -q 'Apple Development'; then
     SIGN_ID="Apple Development"
+  elif security find-identity -v -p codesigning 2>/dev/null | grep -q 'Hermes Desktop Signing'; then
+    SIGN_ID="Hermes Desktop Signing"
   else
     SIGN_ID="-"
   fi
@@ -60,7 +62,7 @@ sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD_NUMBER/" -e "s/__BUNDLE_
 
 echo "==> Signing with \"$SIGN_ID\""
 SIGN_FLAGS=(--timestamp=none)
-if [[ "$SIGN_ID" != "-" ]]; then SIGN_FLAGS+=(--options runtime); fi
+if [[ "$SIGN_ID" == "Apple Development"* ]]; then SIGN_FLAGS+=(--options runtime); fi
 if [[ "$SIGN_ID" == "Developer ID Application:"* ]]; then SIGN_FLAGS=(--options runtime --timestamp); fi
 for component in "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate" \
   "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app" \
