@@ -90,6 +90,34 @@ enum DesktopPromptBridge {
                 sessionTitle: located.sessionTitle,
                 conversationContext: context
             )
+
+        case .antigravityIDE:
+            var located = AntigravityIDEUI.locate(in: window)
+            if located.composer == nil {
+                if let ready = CodexControlWait.poll(timeout: 0.9, {
+                    let cand = AntigravityIDEUI.locate(in: window)
+                    return cand.composer != nil ? cand : nil
+                }) {
+                    located = ready
+                }
+            }
+            guard let composer = located.composer else { return nil }
+            let promptText = readFullComposerText(composer)
+            let buttonLabel = located.modelButton.map(AntigravityIDEUI.modelButtonLabel) ?? ""
+            let selection = AntigravityModelParsing.selection(forButtonDescription: buttonLabel, among: models)
+            let displayName = models.first { $0.id == selection.modelID }?.displayName ?? selection.modelID
+            let context = includeContext ? AntigravityIDEUI.readConversationContext(in: window, near: composer) : nil
+            Log.info("prompt-snapshot host=antigravity chars=\(promptText.count) hasContext=\(context != nil)")
+            return PromptSnapshot(
+                host: .antigravityIDE,
+                promptText: promptText,
+                currentModelID: selection.modelID,
+                currentModelDisplayName: displayName,
+                currentEffort: selection.effort,
+                usageNotice: nil,
+                sessionTitle: located.sessionTitle,
+                conversationContext: context
+            )
         }
     }
 
@@ -141,6 +169,8 @@ enum DesktopPromptBridge {
             composer = located.composer ?? CodexUI.focusedSpeedInput(in: window)
         case .claudeDesktop:
             composer = ClaudeDesktopUI.locate(in: window).composer
+        case .antigravityIDE:
+            composer = AntigravityIDEUI.locate(in: window).composer
         }
         guard let composer else {
             return .failed("Could not locate the active prompt composer")
@@ -251,7 +281,16 @@ enum DesktopPromptBridge {
     private static func focusComposer(_ composer: AXUIElement, pid: pid_t, since started: TimeInterval) -> Bool {
         if AX.isFocused(composer), AX.keyboardOwnerPID() == pid { return true }
         _ = AXUIElementSetAttributeValue(composer, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        return CodexControlWait.until(timeout: 0.6) {
+        if CodexControlWait.until(timeout: 0.3, {
+            !Keyboard.userInteracted(since: started)
+                && AX.keyboardOwnerPID() == pid
+                && (AX.isFocused(composer) || CodexUI.composerHasFocus(composer, pid: pid))
+        }) {
+            return true
+        }
+        guard !Keyboard.userInteracted(since: started) else { return false }
+        _ = AX.press(composer)
+        return CodexControlWait.until(timeout: 0.4) {
             !Keyboard.userInteracted(since: started)
                 && AX.keyboardOwnerPID() == pid
                 && (AX.isFocused(composer) || CodexUI.composerHasFocus(composer, pid: pid))

@@ -47,6 +47,51 @@ final class BarPanel: NSPanel {
         (contentView as? BarView)?.hideStatus()
         super.orderOut(sender)
     }
+
+    func applyTheme(_ profile: HostThemeProfile) {
+        let targetAppearance = HostThemePalette.appearance(for: profile)
+        if appearance != targetAppearance {
+            appearance = targetAppearance
+        }
+        statusAppearanceTarget?.applyTheme(profile)
+    }
+
+    private var statusAppearanceTarget: BarView? { contentView as? BarView }
+}
+
+/// Light/dark-aware status toast backdrop panel so CALayer borders track appearance switches cleanly.
+private final class ThemedStatusBackgroundView: NSVisualEffectView {
+    var themeProfile = HostThemeProfile(host: .codex, mode: .light, surfaceHex: nil, source: "default") {
+        didSet {
+            guard oldValue != themeProfile else { return }
+            refreshLayerColors()
+        }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 7
+        layer?.masksToBounds = true
+        layer?.borderWidth = 0.5
+        refreshLayerColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshLayerColors()
+    }
+
+    func refreshLayerColors() {
+        let profile = themeProfile
+        material = HostThemePalette.barMaterial(for: profile)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = HostThemePalette.surfaceOverlayColor(for: profile).cgColor
+            layer?.borderColor = HostThemePalette.borderColor(for: profile).cgColor
+        }
+    }
 }
 
 /// A horizontal toolbar that wraps only when its available screen width runs out.
@@ -86,6 +131,7 @@ final class BarView: NSVisualEffectView {
     private let optimizeButton = AdvisorActionButton(title: "Optimize Prompt", symbolName: "wand.and.stars")
     private let statusButton = NSButton(title: "", target: nil, action: nil)
     private let statusPanel = BarPanel() // Ethan rejected messages replacing the reasoning slider; reuse the nonactivating panel for a separate notice (task 01a0d315-7d5e-7be0-bc08-80626ca0729b).
+    private let statusBackground = ThemedStatusBackgroundView()
     private var buttons: [String: ModelButton] = [:]
     private var models: [CodexModel] = []
     private var catalogModels: [CodexModel] = []
@@ -99,9 +145,13 @@ final class BarView: NSVisualEffectView {
     private var busySpeed = false
     private var busyRecommend = false
     private var busyOptimize = false
+    private var hostApp: TargetHostApp = .codex
+    private var themeProfile = HostThemeProfile(host: .codex, mode: .light, surfaceHex: nil, source: "default")
     private var showSpeedControl = true
     private var currentSpeed: ResponseSpeed? // Best-effort speed of the focused chat; nil when Codex's model button was not read.
     var displayedSpeed: ResponseSpeed? { currentSpeed }
+    var currentHostAppForTesting: TargetHostApp { hostApp }
+    var currentThemeProfileForTesting: HostThemeProfile { themeProfile }
     private var statusHideWork: DispatchWorkItem?
 
     var currentModelIdentifier: String? { currentModelID }
@@ -114,6 +164,7 @@ final class BarView: NSVisualEffectView {
         wantsLayer = true
         layer?.cornerRadius = 9
         layer?.masksToBounds = true
+        layer?.borderWidth = 0.5
 
         separator.boxType = .separator
         addSubview(separator)
@@ -182,15 +233,16 @@ final class BarView: NSVisualEffectView {
         statusButton.action = #selector(statusClicked)
         statusButton.isHidden = true
         (statusButton.cell as? NSButtonCell)?.lineBreakMode = .byTruncatingTail
-        let statusBackground = NSVisualEffectView()
-        statusBackground.material = material
         statusBackground.blendingMode = blendingMode
         statusBackground.state = state
-        statusBackground.wantsLayer = true
-        statusBackground.layer?.cornerRadius = 7
-        statusBackground.layer?.masksToBounds = true
         statusBackground.addSubview(statusButton)
         statusPanel.contentView = statusBackground
+        applyTheme(themeProfile)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applySurfaceChrome()
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -369,6 +421,7 @@ final class BarView: NSVisualEffectView {
         buttons.removeAll()
         for model in newModels {
             let button = ModelButton(model: model)
+            button.themeProfile = themeProfile
             button.target = self
             button.action = #selector(modelClicked(_:))
             addSubview(button)
@@ -427,11 +480,60 @@ final class BarView: NSVisualEffectView {
     }
 
     func setHostApp(_ host: TargetHostApp) {
-        let shouldShowSpeed = (host == .codex)
-        guard shouldShowSpeed != showSpeedControl else { return }
-        showSpeedControl = shouldShowSpeed
-        needsLayout = true
-        onSizeChange?()
+        let hostChanged = (host != hostApp)
+        hostApp = host
+        if hostChanged {
+            // Never carry one desktop host's active model/effort/speed badge onto another host.
+            currentModelID = nil
+            currentEffort = nil
+            previewEffort = nil
+            if !host.supportsSpeedControl {
+                currentSpeed = nil
+            }
+            if themeProfile.host != host {
+                var updated = themeProfile
+                updated.host = host
+                applyTheme(updated)
+            }
+            refreshButtonStates()
+            refreshReasoningControl()
+        }
+        let shouldShowSpeed = host.supportsSpeedControl
+        if shouldShowSpeed != showSpeedControl || hostChanged {
+            showSpeedControl = shouldShowSpeed
+            needsLayout = true
+            onSizeChange?()
+        }
+    }
+
+    func applyTheme(_ profile: HostThemeProfile) {
+        themeProfile = profile
+        let targetAppearance = HostThemePalette.appearance(for: profile)
+        if appearance != targetAppearance {
+            appearance = targetAppearance
+        }
+        if statusPanel.appearance != targetAppearance {
+            statusPanel.appearance = targetAppearance
+        }
+        statusBackground.appearance = targetAppearance
+        statusBackground.themeProfile = profile
+        applySurfaceChrome()
+        for button in buttons.values {
+            button.themeProfile = profile
+        }
+        recommendButton.themeProfile = profile
+        optimizeButton.themeProfile = profile
+        refreshButtonStates()
+    }
+
+    private func applySurfaceChrome() {
+        let profile = themeProfile
+        material = HostThemePalette.barMaterial(for: profile)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = HostThemePalette.surfaceOverlayColor(for: profile).cgColor
+            layer?.borderColor = HostThemePalette.borderColor(for: profile).cgColor
+            reasoningLabel.textColor = HostThemePalette.secondaryLabelColor(for: profile)
+        }
     }
 
     func setBusyAdvisor(recommend: Bool, optimize: Bool) {
@@ -453,7 +555,8 @@ final class BarView: NSVisualEffectView {
         }
         speedButton.isEnabled = busyModelID == nil && !busyReasoning && !busySpeed
         speedButton.image = Self.speedImage(for: currentSpeed ?? .standard, filled: currentSpeed != nil)
-        speedButton.contentTintColor = currentSpeed == .fast || currentSpeed == .ultrafast ? .controlAccentColor : .labelColor
+        let accent = HostThemePalette.accentColor(for: themeProfile)
+        speedButton.contentTintColor = currentSpeed == .fast || currentSpeed == .ultrafast ? accent : HostThemePalette.primaryLabelColor(for: themeProfile)
         speedButton.setAccessibilityValue(currentSpeed?.rawValue)
         recommendButton.visualState = busyRecommend ? .busy : .normal
         optimizeButton.visualState = busyOptimize ? .busy : .normal
@@ -626,6 +729,12 @@ final class ModelButton: NSButton {
     let model: CodexModel
     private let fixedWidth: CGFloat
     var visualState: VisualState = .normal { didSet { updateAppearance() } }
+    var themeProfile = HostThemeProfile(host: .codex, mode: .light, surfaceHex: nil, source: "default") {
+        didSet {
+            guard oldValue != themeProfile else { return }
+            updateAppearance()
+        }
+    }
     private var hovering = false { didSet { updateAppearance() } }
 
     init(model: CodexModel) {
@@ -662,27 +771,35 @@ final class ModelButton: NSButton {
 
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
 
     private func updateAppearance() {
-        let accent = NSColor.controlAccentColor
+        let profile = themeProfile
+        let accent = HostThemePalette.accentColor(for: profile)
+        let primaryLabel = HostThemePalette.primaryLabelColor(for: profile)
         let background: NSColor
         let textColor: NSColor
         let weight: NSFont.Weight
         switch visualState {
         case .current:
-            background = accent.withAlphaComponent(0.85)
+            background = accent.withAlphaComponent(0.90)
             textColor = .white
             weight = .semibold
         case .busy:
             background = accent.withAlphaComponent(0.45)
-            textColor = .labelColor
+            textColor = primaryLabel
             weight = .semibold
         case .normal:
-            background = hovering ? NSColor.labelColor.withAlphaComponent(0.12) : .clear
-            textColor = .labelColor
+            background = hovering ? HostThemePalette.modelHoverFill(for: profile) : .clear
+            textColor = primaryLabel
             weight = .regular
         }
-        layer?.backgroundColor = background.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = background.cgColor
+        }
         attributedTitle = NSAttributedString(string: model.displayName, attributes: [
             .foregroundColor: textColor,
             .font: NSFont.systemFont(ofSize: 12, weight: weight),
@@ -698,6 +815,12 @@ final class AdvisorActionButton: NSButton {
     private let symbolName: String
     private let fixedWidth: CGFloat
     var visualState: VisualState = .normal { didSet { updateAppearance() } }
+    var themeProfile = HostThemeProfile(host: .codex, mode: .light, surfaceHex: nil, source: "default") {
+        didSet {
+            guard oldValue != themeProfile else { return }
+            updateAppearance()
+        }
+    }
     private var hovering = false { didSet { updateAppearance() } }
 
     init(title: String, symbolName: String) {
@@ -733,9 +856,15 @@ final class AdvisorActionButton: NSButton {
 
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
 
     private func updateAppearance() {
-        let accent = NSColor.controlAccentColor
+        let profile = themeProfile
+        let accent = HostThemePalette.accentColor(for: profile)
+        let primaryLabel = HostThemePalette.primaryLabelColor(for: profile)
         let background: NSColor
         let textColor: NSColor
         let weight: NSFont.Weight
@@ -745,15 +874,17 @@ final class AdvisorActionButton: NSButton {
             textColor = accent
             weight = .semibold
         case .normal:
-            background = hovering ? accent.withAlphaComponent(0.18) : NSColor.labelColor.withAlphaComponent(0.06)
-            textColor = .labelColor
+            background = HostThemePalette.inactiveActionFill(for: profile, hovering: hovering)
+            textColor = primaryLabel
             weight = .medium
         }
-        layer?.backgroundColor = background.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = background.cgColor
+        }
         if let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) {
             let config = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .medium)
             image = symbol.withSymbolConfiguration(config)
-            contentTintColor = visualState == .busy ? accent : .controlAccentColor
+            contentTintColor = accent
         }
         attributedTitle = NSAttributedString(string: buttonTitle, attributes: [
             .foregroundColor: textColor,

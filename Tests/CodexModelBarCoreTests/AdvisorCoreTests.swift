@@ -191,4 +191,51 @@ final class AdvisorCoreTests: XCTestCase {
         XCTAssertEqual(GeminiReasoningLevel.xhigh.resolvedModelID(baseModel: "gemini-3.8-flash"), "gemini-3.8-flash-high")
         XCTAssertEqual(GeminiReasoningLevel.low.resolvedModelID(baseModel: "gemini-4-neon"), "gemini-4-neon-low")
     }
+
+    func testClaudeCatalogContainsOnlyAnthropicModelsAndMigratesLegacyV1Database() throws {
+        let claudeModels = ModelKnowledgeBase.claudeDesktopCatalogModels(overrideURL: nil)
+        XCTAssertEqual(claudeModels.map(\.id), ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"])
+        XCTAssertTrue(claudeModels.allSatisfy { $0.id.hasPrefix("claude-") })
+
+        let codexEffective = ModelKnowledgeBase.effectiveCatalog(for: .codex, liveModels: [], overrideURL: nil)
+        XCTAssertFalse(codexEffective.contains { $0.id.hasPrefix("claude-") })
+
+        let claudeEffective = ModelKnowledgeBase.effectiveCatalog(for: .claudeDesktop, liveModels: [], overrideURL: nil)
+        XCTAssertTrue(claudeEffective.allSatisfy { $0.id.hasPrefix("claude-") })
+
+        // Test v1 raw-array migration preserves custom entries while upgrading built-in metadata.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let dbURL = dir.appendingPathComponent("model-database.json")
+        let customExtra = ModelProfile(
+            id: "claude-custom-test",
+            displayName: "Custom Claude",
+            hostApps: [.claudeDesktop],
+            tier: .efficient,
+            supportedEfforts: ["medium", "high"],
+            defaultEffort: "medium",
+            contextWindow: 500_000,
+            relativeUsageCost: 0.7,
+            referencePricing: "Test",
+            benchmarks: [:],
+            strengths: [],
+            weaknesses: [],
+            bestFor: "Test"
+        )
+        let v1ArrayData = try JSONEncoder().encode([customExtra])
+        try v1ArrayData.write(to: dbURL)
+
+        ModelKnowledgeBase.ensureDefaultDatabaseFile(at: dbURL)
+
+        let backupURL = dir.appendingPathComponent("model-database.v1.bak.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backupURL.path))
+        let upgradedData = try Data(contentsOf: dbURL)
+        let upgradedDoc = try JSONDecoder().decode(ModelKnowledgeBase.ModelDatabaseDocument.self, from: upgradedData)
+        XCTAssertEqual(upgradedDoc.schemaVersion, ModelKnowledgeBase.currentSchemaVersion)
+        XCTAssertTrue(upgradedDoc.profiles.contains { $0.id == "claude-custom-test" })
+        let sonnet = try XCTUnwrap(upgradedDoc.profiles.first { $0.id == "claude-sonnet-5-5" })
+        XCTAssertEqual(sonnet.hostApps, [.claudeDesktop])
+    }
 }

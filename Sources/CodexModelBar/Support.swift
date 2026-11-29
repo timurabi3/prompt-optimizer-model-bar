@@ -12,6 +12,9 @@ enum AppInfo {
     /// Bundle identifier of the official Claude Desktop app (hosting Claude Code).
     static let claudeBundleID = TargetHostApp.claudeDesktop.bundleID
 
+    /// Bundle identifiers of the official Antigravity IDE desktop app.
+    static let antigravityBundleIDs = TargetHostApp.antigravityIDE.bundleIDs
+
     static let agentFlowBundleID = "com.ethansk.VoiceInkPlusPlus" // Agent Flow retains its earlier VoiceInk++ bundle identity.
 
     /// Our own marketing version, read from Info.plist when running as an app
@@ -54,10 +57,22 @@ enum Log {
 /// User preferences, stored in the app's standard UserDefaults domain.
 enum Preferences {
     private static let hiddenKey = "hiddenModelIDs"
+    private static let themeOverrideKey = "hostThemeOverride"
 
     /// Model ids the user unticked in the right-click Models menu.
     static var hiddenModelIDs: Set<String> {
         get { Set(UserDefaults.standard.stringArray(forKey: hiddenKey) ?? []) }
         set { UserDefaults.standard.set(Array(newValue).sorted(), forKey: hiddenKey) }
+    }
+
+    static var themeOverride: ThemeOverridePreference {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: themeOverrideKey),
+                  let parsed = ThemeOverridePreference(rawValue: raw) else {
+                return .auto
+            }
+            return parsed
+        }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: themeOverrideKey) }
     }
 }

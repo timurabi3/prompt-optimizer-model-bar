@@ -34,10 +34,10 @@ public enum AdvisorPromptBuilder {
 
         Decision Principles:
         1. Genuine Technical Evaluation: Analyze actual programming complexity, required domain knowledge, architectural coupling, debugging/root-cause difficulty, security/safety risks, and multi-file blast radius. Do NOT rely on naive prompt length or superficial buzzwords.
-        2. Minimum Sufficient Capability (Cost & Quota Discipline): Never default to flagship/highest-effort models out of caution. If a fast or mid-tier model (e.g., GPT-6-Luna, GPT-6.1 Terra, Claude Haiku 5.5, or GPT-6.2-Sol / Claude Sonnet 5.5 at low/medium effort) can complete the work reliably, recommend it and explain why a heavier tier is unnecessary.
-        3. Escalate Deliberately: Recommend flagship models (e.g., GPT-6.2-Astra, Claude Opus 5.5, Fable 5.2) or high/xhigh/max reasoning ONLY when genuine architectural ambiguity, subtle concurrency/systems bugs, security-critical invariants, or sprawling cross-module reasoning demands it.
+        2. Minimum Sufficient Capability (Cost & Quota Discipline): Never default to flagship/highest-effort models out of caution. If a fast or mid-tier model (e.g., GPT-6-Luna, GPT-6.1 Terra, Claude Haiku 5.5, Gemini 3.8 Flash, Gemini 4 Argon, or GPT-6.2-Sol / Claude Sonnet 5.5 / Gemini 4 Carbon at low/medium effort) can complete the work reliably, recommend it and explain why a heavier tier is unnecessary.
+        3. Escalate Deliberately: Recommend flagship models (e.g., GPT-6.2-Astra, Claude Opus 5.5, Fable 5.2, Gemini 4 Neon, Orchestrator (Neon)) or high/xhigh/max reasoning ONLY when genuine architectural ambiguity, subtle concurrency/systems bugs, security-critical invariants, or sprawling cross-module reasoning demands it.
         4. Consider Model Strengths, Benchmarks & Subscription Usage: Weigh each model's documented benchmarks, context window, relative usage cost, and any active subscription usage pressure reported in the workspace.
-        5. Use Only Available Models & Supported Efforts: You MUST choose `recommended_model_id` strictly from the live catalog below, and `reasoning_effort` strictly from that model's `supported_efforts`.
+        5. Use Only Available Models & Supported Efforts: You MUST choose `recommended_model_id` strictly from the live catalog below, and `reasoning_effort` strictly from that model's `supported_efforts` (including `"auto"` when a model's `supported_efforts` is `["auto"]`).
         6. Calibrate `complexity` cleanly on the 1-10 scale to match genuine engineering difficulty:
            - 1-2: Trivial typo, comment, formatting, or single-line rename with zero architectural blast radius.
            - 3-4: Straightforward localized edit, config update, or simple automation tweak in 1-2 files.

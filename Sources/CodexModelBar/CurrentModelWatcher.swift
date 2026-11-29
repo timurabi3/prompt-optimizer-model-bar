@@ -12,6 +12,7 @@ final class CurrentModelWatcher {
 
     private var pid: pid_t?
     private var host: TargetHostApp = .codex
+    var activeHost: TargetHostApp { host }
     private var models: [CodexModel] = []
     private var timer: Timer?
     private var observer: AXObserver?
@@ -190,6 +191,9 @@ final class CurrentModelWatcher {
                         } else {
                             selection = nil
                         }
+                    case .antigravityIDE:
+                        let read = AntigravityIDEUI.readSelection(in: window, models: models)
+                        selection = CurrentSelection(modelID: read.modelID, effort: read.effort)
                     }
                 } else {
                     selection = nil

@@ -4,18 +4,33 @@ import Foundation
 public enum TargetHostApp: String, Codable, Equatable, Hashable, CaseIterable, Sendable {
     case codex
     case claudeDesktop
+    case antigravityIDE
 
     public var bundleID: String {
         switch self {
         case .codex: return "com.openai.codex"
         case .claudeDesktop: return "com.anthropic.claudefordesktop"
+        case .antigravityIDE: return "com.google.antigravity-ide"
         }
+    }
+
+    public var bundleIDs: [String] {
+        switch self {
+        case .codex: return ["com.openai.codex"]
+        case .claudeDesktop: return ["com.anthropic.claudefordesktop"]
+        case .antigravityIDE: return ["com.google.antigravity-ide", "com.google.antigravity"]
+        }
+    }
+
+    public var supportsSpeedControl: Bool {
+        self == .codex
     }
 
     public var displayName: String {
         switch self {
         case .codex: return "OpenAI Codex"
         case .claudeDesktop: return "Claude Code"
+        case .antigravityIDE: return "Antigravity IDE"
         }
     }
 
@@ -23,6 +38,7 @@ public enum TargetHostApp: String, Codable, Equatable, Hashable, CaseIterable, S
         switch self {
         case .codex: return "Codex"
         case .claudeDesktop: return "Claude Code"
+        case .antigravityIDE: return "Antigravity"
         }
     }
 }
