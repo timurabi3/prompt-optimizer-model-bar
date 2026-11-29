@@ -1,121 +1,145 @@
-# Codex Model Bar
+<div align="center">
 
-![The Codex composer above the Model Bar, with GPT-6.2 Sol selected and Claude, Gemini 4 Neon, reasoning and speed controls visible](docs/assets/model-bar.png)
+<img src="docs/assets/app-icon.png" alt="Prompt Optimizer & Model Recommender Bar Icon" width="92" />
 
-Switch models, reasoning and response speed for the open chat from a slim toolbar beside Codex.
+# Prompt Optimizer & Model Recommender Bar
 
-[Download for macOS](https://github.com/EthanSK/codex-model-bar/releases/latest/download/CodexModelBar-macOS-universal.zip) · [Project page](https://ethansk.github.io/codex-model-bar/) · [Claude and Gemini 4 Neon setup](#claude-and-gemini-4-neon)
+**A native macOS floating toolbar for Claude Desktop, Antigravity IDE, and OpenAI Codex — with automatic Light/Dark host-adaptive themes, 1-click complexity-aware Model Recommendation, and 1-click Prompt Optimization.**
 
-## Install
+[![macOS 13+](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)](https://github.com/timurabi3/prompt-optimizer-model-bar)
+[![Swift](https://img.shields.io/badge/Swift-AppKit%20Native-F05138?logo=swift&logoColor=white)](Package.swift)
+[![Hosts](https://img.shields.io/badge/Hosts-Claude%20%7C%20Antigravity%20%7C%20Codex-2563EB)](#supported-desktop-apps--models)
+[![CI Check](https://github.com/timurabi3/prompt-optimizer-model-bar/actions/workflows/check.yml/badge.svg)](https://github.com/timurabi3/prompt-optimizer-model-bar/actions/workflows/check.yml)
+[![License](https://img.shields.io/badge/License-Apache%202.0%20%2B%20Commons%20Clause-4B5563)](LICENSE)
 
-[Download the signed macOS app](https://github.com/EthanSK/codex-model-bar/releases/latest/download/CodexModelBar-macOS-universal.zip). Unzip it and move Codex Model Bar to Applications. The universal download supports Apple silicon and Intel Macs on macOS 13 or newer and is signed with Developer ID and notarized by Apple. Grant Accessibility access when macOS asks. Switching from a development build may require enabling the signed app in Accessibility again; existing preferences stay on your Mac.
+</div>
 
-Right-click the toolbar for **Check for updates…** and the automatic check/download controls. Checks run daily by default while the app is open. Sparkle verifies signed downloads and uses its standard update dialogs. An update waits for any model, reasoning or speed action to finish before restarting the bar.
+<p align="center">
+  <img src="docs/assets/hero-showcase.png" alt="Floating model bar synced to Light Claude Desktop, Dark Antigravity IDE, and OpenAI Codex" width="100%" />
+</p>
 
-## Install from source
+---
 
-You need **macOS 13 or later**, the **Codex desktop app**, and **Xcode Command Line Tools** (`xcode-select --install`). The source build below is an alternative to the signed download.
+## Why Use It
+
+| Feature | What It Does |
+| :--- | :--- |
+| **Per-App Model Isolation** | Shows **only** Anthropic models on Claude Code, native Gemini/Claude/Orchestrator models on Antigravity IDE, and GPT models on Codex — never leaking one app's buttons onto another. |
+| **Automatic Light / Dark Theme** | Matches bright Claude Desktop (`#FFFFFF`, warm copper accent) and dark Antigravity IDE (`#1F1F1F`, sapphire accent) with **zero Screen Recording permission**. Right-click → **Appearance** to override anytime. |
+| **Recommend Model** | Evaluates your unsent draft's engineering complexity against live model capabilities, effort levels, and quota cost — and applies the winning pick back to your composer in one click. |
+| **Optimize Prompt** | Rewrites rough shorthand prompts into structured, specification-grade instructions while preserving code identifiers, file paths, URLs, and your language — then swaps it into the composer with **Apply** (plus 1-click **Restore Original**). |
+| **Native AppKit Speed & Privacy** | Pure macOS Swift floating bar following each desktop window at 30 Hz. Prompts and secrets never touch diagnostic logs; API keys stay strictly inside **macOS Keychain**. |
+
+---
+
+## Live Demos
+
+### Automatic Host & Adaptive Theme Switching
+
+Switches smoothly between bright **Claude Desktop (`Claude Code`)**, dark **Antigravity IDE (`#1F1F1F`)**, and **OpenAI Codex** while updating available models, accents, and reasoning depth controls in real time.
+
+<p align="center">
+  <img src="docs/assets/demo-adaptive-theme.gif" alt="Live adaptive Light and Dark theme switching across Claude Desktop, Antigravity IDE, and Codex" width="90%" />
+</p>
+
+### 1-Click Prompt Optimization & Model Recommendation
+
+Shows real **Optimize Prompt** (`Apply to Antigravity`) and **Recommend Model** (`Apply Recommendation` in Claude Code) round-trips from unsent draft to applied selection.
+
+<p align="center">
+  <img src="docs/assets/demo-advisor-workflow.gif" alt="1-click Optimize Prompt and Recommend Model workflows" width="90%" />
+</p>
+
+> **HD Walkthrough Video:** Download or play [docs/assets/demo-walkthrough.mp4](docs/assets/demo-walkthrough.mp4) (`1280×720`, H.264).
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Claude Desktop — Light Adaptive & Model Advisor</strong><br /><br />
+      <img src="docs/assets/claude-light-recommend.png" alt="Light frosted Claude Code toolbar and Model Recommendation popover" width="100%" />
+    </td>
+    <td width="50%" align="center">
+      <strong>Antigravity IDE — Dark Adaptive & Prompt Optimizer</strong><br /><br />
+      <img src="docs/assets/antigravity-dark-optimize.png" alt="Dark Antigravity IDE toolbar and Optimized Prompt popover" width="100%" />
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <strong>Independent Settings for Model Evaluation vs. Prompt Optimization</strong><br /><br />
+  <img src="docs/assets/advisor-settings.png" alt="Native macOS Advisor & Optimizer Settings window" width="76%" />
+</p>
+
+---
+
+## Supported Desktop Apps & Models
+
+| Host App | Default Visible Strip | Effort & Speed Switching | Adaptive Theme Source |
+| :--- | :--- | :--- | :--- |
+| **Claude Desktop (`Code` tab)** | `Haiku 5.5` · `Sonnet 5.5` · `Opus 5.5` · `Fable 5.2` | Effort (`Low`..`Ultracode`) via native `Model:` popup | `~/Library/Application Support/Claude/config.json` + macOS appearance |
+| **Antigravity IDE** | `Flash 3.8` · `Argon` · `Carbon` · `Neon` · `Orchestrator` · `Sonnet 5.5` · `Opus 5.5` *(plus `Hydrogen`, `Orchestrator Carbon/Argon`, `GPT-OSS 120B` toggleable via menu)* | Popup menu + hover effort submenu (`Low`, `Medium`, `High`, `Extra High`, `Auto`) | `Antigravity IDE/User/globalStorage/state.vscdb` (`colorThemeData`) + `settings.json` |
+| **OpenAI Codex Desktop** | Live workspace GPT models (`GPT-6-Luna`, `GPT-6.1 Terra`, `GPT-6.2-Sol`, `GPT-6.2-Astra`, …) | Reasoning slider (`keybindings.json`) + `Standard / Fast / Ultrafast` cycle | `~/.codex/config.toml` + macOS appearance |
+
+---
+
+## Quick Start (Build from Source)
+
+Requirements: **macOS 13 or later**, **Xcode Command Line Tools** (`xcode-select --install`), and at least one supported host app (**Claude Desktop**, **Antigravity IDE**, or **OpenAI Codex**).
 
 ```sh
-git clone https://github.com/EthanSK/codex-model-bar.git
-cd codex-model-bar
+git clone https://github.com/timurabi3/prompt-optimizer-model-bar.git
+cd prompt-optimizer-model-bar
+
+# Run offline unit + UI integration tests
 swift test --scratch-path .build.noindex
+
+# Build, sign, install to ~/Applications, and launch
 ./scripts/build-app.sh
 ```
 
-The script builds a release app for your Mac, signs it, installs it at `~/Applications/Codex Model Bar.app`, and opens it. On first launch, grant **Accessibility** access when macOS asks. If the prompt does not appear, use **System Settings → Privacy & Security → Accessibility** and enable Codex Model Bar. The app needs that access to find the open task's composer and operate Codex's model menu.
+### Granting Accessibility Access
 
-The script prefers an available Developer ID Application identity, matching the public releases, then Apple Development, then ad-hoc signing. Changing signing families or using an ad-hoc rebuild may need a fresh Accessibility grant. An enabled Accessibility row can still refer to the old signing identity; remove that stale row and add the current installed app in System Settings. Set `CODEX_MODEL_BAR_SIGN_ID` to a specific signing identity if you have more than one. Use `./scripts/build-app.sh --no-install` to build `build.noindex/Codex Model Bar.app` without replacing the installed copy. Generated apps, icon files and rollback copies stay under `build.noindex/`; SwiftPM uses `.build.noindex/`, so these derived folders stay out of Spotlight. Existing `build/` and `.build/` folders are left in place. Set `CODEX_MODEL_BAR_BUILD_ROOT` to a mounted scratch directory to put both generated folders there instead of inside the source checkout. `CODEX_MODEL_BAR_ARCH` can override the detected `arm64` or `x86_64` build architecture, or use `universal` for both.
+1. On first launch, macOS asks for **Accessibility** (**Privacy & Security → Accessibility** / **Device Control and Data Access**).
+2. Enable **Codex Model Bar** and click **Restart App** inside the bar's built-in guide if you already had another build enabled.
+3. For local rebuilds without re-granting permission on every build, `./scripts/build-app.sh` automatically signs with your **Developer ID Application**, **Apple Development**, or local code-signing identity (`CODEX_MODEL_BAR_SIGN_ID`) before falling back to ad-hoc (`-`). Public distributions should use a **Developer ID Application** certificate plus `xcrun notarytool` notarization.
 
-## Use
+---
 
-Click a model in the strip to change the **open Codex task**. The bar selects the model itself, so Codex keeps the task’s current speed and reasoning when the new model supports them. The reasoning slider changes its reasoning level; each tick is one level supported by the current model. Its label previews the selected level while you drag, and the bar applies that level when you release. The toolbar keeps the same size as model selection and reasoning levels change. Right-click the strip to show or hide model buttons, refresh the list, turn **Open at login** on or off, or quit. Open at login is enabled on the first installed launch; you can disable it from the same menu. Hidden buttons are your local choice and do not remove models from Codex itself.
+## Architecture & Controls
 
-The overlap check always uses the normal full-width toolbar position, so moving beside Flow does not make it alternate back and forth. Separate or mirrored HUDs that do not cover that position leave it alone. Moving or shrinking Flow clear restores the normal strip. A brief main-window lookup gap keeps the already identified, still-visible task window instead of hiding the toolbar; a ready replacement takes over directly. Flow or the toolbar's own accessory can temporarily take focus from Codex without hiding the controls. Switching to an unrelated app hides them, including when Flow's mirrored HUDs remain visible. The normal toolbar sits below Codex or above it when there is no room below. If no clear region can contain readable controls, such as when Codex fills the whole display, the existing visible top-edge fallback remains; zero overlap is impossible on that display in that case. It follows Codex's main task window rather than floating computer-use previews.
+```text
+Sources/
+├── CodexModelBarCore/       Pure Swift logic: host theme resolution, prompt builder, strict JSON parsers,
+│                            Antigravity/Claude/Codex model catalogs, placement math, diagnostic ring logger
+├── CodexNativeControls/     Shared macOS Accessibility & balanced CGEvent keystroke/focus primitives
+└── CodexModelBar/           AppKit floating toolbar, 30 Hz window tracker, host-adaptive chrome,
+                             Advisor popovers, Settings window, Keychain storage, Gemini/proxy/CLI client
+Tests/
+├── CodexModelBarCoreTests/  Unit tests for parsing, themes, placement, prompt building, model catalogs
+└── CodexModelBarUITests/    AppKit integration tests, mocked advisor pipelines, showcase renderer, gated E2E
+```
 
-Keep the controls close to Codex’s bottom edge and below it where possible. When Agent Flow covers that space, try the free space beside Flow before sending the bar far above Codex. A nearby wrapped bar is more useful than a distant horizontal row; among equally close placements, keep the fewest rows, then prefer the side of Flow toward the centre of that Codex window. When Flow’s centre is to the right of Codex’s centre, prefer Flow’s left side; when it is to the left, prefer Flow’s right side. Use the other clear space when the preferred side cannot fit. Placement removes both Codex and all detected Flow panels from the available screen space. Controls retain their readable sizes; regions too narrow for even one control are rejected. The reasoning label and slider stay together unless even that group cannot fit. Floating notices use the same window bounds, so a message beside a left-hand bar cannot spill back over Codex. As soon as the normal position is clear, including while a HUD shrinks before disappearing, the bar returns directly beneath Codex. The four-point spacing around Flow only applies while choosing an alternative position; it cannot keep a clear normal position blocked. The tracker reuses its existing window-list scan and known IDs; it does not read Agent Flow input, move its windows or start another timer. Foreground state updates on the existing fast follow timer.
+### Right-Click Toolbar Menu
+- **Models** — toggle optional/legacy model buttons per app (`Hydrogen`, `GPT-OSS 120B`, etc.)
+- **Appearance** — `Auto (Match App)`, `Light`, or `Dark`
+- **Advisor Settings…** — pick separate models, reasoning levels, and transports for **Model Evaluation** vs. **Prompt Optimization**
+- **Open at Login** / **Refresh** / **Quit**
 
-Every Codex task window gets its own bar, so with two windows on two displays you get one bar under each. Only the focused window is read live; an idle window's bar keeps its last reading, and a window you have not used since the bar started shows no highlight until you focus it once. Clicking a control on another window's bar raises that window and applies the change to its chat in one click. A bar hides while more than half of its window is covered by any other normal window, including another app's, so it never floats over the window on top. Bars avoid other visible Codex windows and each other the same way they avoid Agent Flow. Agentic Mouse actions keep targeting the focused window.
+### Privacy & Diagnostics
+- **Zero prompt or secret logging:** Diagnostics live locally at `~/Library/Logs/Codex Model Bar/diagnostic.log` (rotating `2 MiB` cap) and record only counts, latencies, host theme polarity, and failure reasons — never prompt text, conversation snippets, or keys.
+- **UserDefaults + Application Support only for non-secrets:** Hidden model toggles live in macOS preferences; editable model benchmarks & pricing live in `~/Library/Application Support/Codex Model Bar/model-database.json` (`schemaVersion: 3`).
+- **Credentials in Keychain:** Optional API keys stay strictly inside macOS **Keychain** (`SecItemAdd` / `SecItemCopyMatching`).
 
-With a main task and side task open, the bar follows the input you have focused, or the unique composer inside the focused Conversation region after a body click. That region takes precedence over the previously used chat, including when Chromium omits parent links; a loading or ambiguous clicked pane does not fall back to the other chat. Model actions resolve that input before activating Codex, then focus it without moving the draft selection, even when the requested model is already selected. The existing cache also refreshes when focus moves between those regions. The bar follows changes made with Codex's own picker. If it cannot identify the active composer, a model switch stops instead of choosing the first input in the window; speed and reasoning wait up to 1.5 seconds for Codex to remount its composer, then send to whatever Codex has focused. Moving to another input during a reasoning drag cancels that drag. Status messages float outside the toolbar, on its right when there is room and above or below it at the screen edge. They never replace the reasoning label or slider, and disappear when the toolbar hides. A completed notice leaves the controls available immediately; only an action still in progress keeps its existing input lock.
+---
 
-Ordinary model and reasoning actions finish when the final key is posted. The existing background watcher updates the strip from Codex's actual model and effort; posting keys does not fabricate a successful selection. There is no final model confirmation, draft wait or post-choice Backspace cleanup, and no background confirmation check. **The bar never verifies a sent action; it sends its best attempt and assumes it worked** (Ethan, 2026-10-29).
+## License & Attribution
 
-On launch, setup adds missing **Increase reasoning effort** (`Command+Control+Up`), **Decrease reasoning effort** (`Ctrl+Command+Down`) and **Cycle speed** (`Ctrl+Shift+S`) bindings. Existing, explicitly disabled and conflicting bindings are preserved; malformed shortcut files are not replaced. A changed file is backed up beside `keybindings.json` before writing. The reasoning slider uses Codex's **Increase reasoning effort** and **Decrease reasoning effort** commands; the bar reads `~/.codex/keybindings.json` and only sends a shortcut that is actually configured. For example, assign `Ctrl+Command+Up` to increase and `Ctrl+Command+Down` to decrease. Disabled shortcut entries are ignored when reading the file. It reads the starting effort to calculate the number of presses. Reasoning uses the speed control's input targeting and focus handoff before reading model/effort controls, including when Agent Flow owns the keyboard or the requested effort is already selected. It preserves the draft selection, then reads the current level once to count presses. From 1.2.60 that read reuses the model button the background poll already paired with the input just focused, instead of always walking the whole window again; another pane's pair or a missing button still forces the fresh walk. Focus returns to the captured typing input only if no newer user action superseded the handoff. For a jump of several levels, presses are spaced 150 ms apart without waiting for Codex to confirm each level. Codex's relative command uses the currently rendered value, so under heavy lag a jump can land one level short. If the shortcuts are missing or the composer does not report an effort, the slider cannot change it.
+Licensed under **Apache License 2.0 with Commons Clause v1.0** — see [LICENSE](LICENSE) and [LICENSING.md](LICENSING.md).
 
-### Claude and Gemini 4 Neon
+Originally forked from [EthanSK/codex-model-bar](https://github.com/EthanSK/codex-model-bar) by **Ethan Sarif-Kattan**, and extended by **Timur Oral** (`timurabi3`) with Claude Desktop Anthropic isolation, Accessibility trust loop hardening, Antigravity IDE support, zero-permission host-adaptive theming, and the AI Model Advisor & Prompt Optimizer suite.
 
-When Claude Code is installed, setup also installs [Claude in Codex](https://github.com/EthanSK/claude-in-codex) from a pinned, reviewed revision, providing **Opus 5.5** and **Fable 5.2** with your local Claude login. It needs Node 20+, npm and Git. The bridge is a background service and routes both GPT and Claude locally; GPT still uses your ChatGPT login. Setup preserves an existing bridge service, does not copy credentials, and never restarts Codex. **Restart Codex once** after setup to load its model choices. The installer supports the built-in OpenAI provider and custom providers using the standard ChatGPT endpoint; other custom endpoints are left unchanged. Setup details are in `~/Library/Logs/Codex Model Bar/setup.log`. After successful setup, removing the bridge is respected across bar launches; remove `~/Library/Application Support/Codex Model Bar/claude-setup-complete` only to request setup again.
-
-Gemini 4 Neon is optional. Install Antigravity CLI, sign in with an eligible Google AI Pro or Ultra subscription, and enable Neon in the bridge. Once Codex offers Neon in its model picker, the bar can show it too. [Gemini 4 Neon setup](https://github.com/EthanSK/claude-in-codex#optional-gemini-4-neon)
-
-### Model list and switching
-
-The buttons use model entries observed in Codex's shared cache. That cache can briefly omit models the desktop still offers, so refreshes preserve previously known entries and their button order. Updated names, reasoning levels and explicit hidden flags still apply. The saved list also survives a bar restart; hide an unwanted button from the right-click menu. Keeping a button does not guarantee account access: a switch still requires Codex's menu to offer the model. The bar can ask Codex's bundled `app-server` when the shared cache is unavailable, and you can refresh manually from the right-click menu.
-
-The switcher uses Codex's shortcut-opened `/model` search, with the shared 100 ms pre-typing pause, 8 ms character spacing and 37.5 ms post-typing gap. All text routes first focus the intended chat input through the shared focus helper; from 1.2.64 model search and the separate combined model/Ultrafast action retain their existing 100 ms pre-typing pause. Native speed sends no text. On Codex 26.1111, it searches in the menu’s own Model field and reads model options in the listbox’s reading order, excluding the title’s shortcut button. Accessibility can remove anonymous section wrappers, so the lookup does not depend on those wrappers surviving. Older inline menus still search through the message box. Both stay restricted to the intended composer’s own web area. To switch, the bar opens the menu with Control+Command+M, searches by model id, waits once until every result names the target model, then presses Return and finishes. It checks keyboard ownership at the typing boundaries and watches hardware input during the search. Popup search also checks that its field retains focus before each character, so a closed menu cannot redirect the remaining text into a draft; the older inline route keeps its existing focus cadence. For older inline search, if a floating typing panel takes keyboard focus during a switch, the bar restores Codex's focus and retries once only when the same composer and its unchanged draft can be verified. It stops if you type or click. Abandoning a popup closes its query without editing the chat draft; abandoning an inline search removes only text it can prove it added. The separate combined Astra/Ultrafast action retains confirmation because its speed command depends on selecting Astra first.
-
-### Response speed
-
-The single speed button at the right uses Codex's native **Cycle speed** command (`composer.toggleFastMode`). Each click sends one forward cycle through Standard and the current model's available faster tiers. There is no inserted text, Return, clipboard access, guessed target, or extra cycle. Assign a shortcut in **Codex → Settings → Keyboard Shortcuts**, for example `Ctrl+Shift+S`. The bar reads your binding on every request; an absent, disabled or unsupported binding cancels safely. Letter shortcuts resolve through the current macOS keyboard layout on the main queue, including requests arriving from the background Accessibility queue.
-
-The button shows the focused chat's speed on a best-effort basis: a gauge for Standard, a single bolt for Fast, and a double bolt for Ultrafast. Codex 26.1103 marks the Fast SVG `aria-hidden`, so it has no exposed Accessibility image. The watcher now uses Codex's saved Fast choice in that case instead of incorrectly showing Standard. An exposed faster-tier image, offered tiers and the saved speed distinguish the other states. The saved choice is global, so another chat can still make the displayed tier stale. The existing 250 ms watcher publishes new saved-speed observations even when the model, reasoning and exposed icon are unchanged; a click does not fabricate a target speed.
-
-Both apps embed **CodexNativeControls**, a shared Swift library published in this repository. Agentic Mouse sends its native speed and reasoning commands itself, using the same configured shortcut reader, intended main/side-chat focus, balanced private key events, cancellation and expiry as the bar. It does not launch or contact a running Model Bar. Updating shared code requires rebuilding each host; there is one maintained implementation, not a new background service. Other mouse Codex commands already use their own native transports.
-
-Speed icons and mouse speed URLs retain the same main/side-chat targeting and `SpeedInputFocus` handoff, including when Agent Flow owns the keyboard. They now preserve the draft selection instead of moving the caret for slash insertion. Before every native key pair, the handler requires Codex to own the keyboard and no newer hardware input. Keys go directly to Codex's process; no standalone modifier-prefix events reach a recording hotkey. A posted key is always released, even if cancellation arrives during the pair. Focus returns to the previous typing input only while the action still owns the handoff.
-
-Both `codex-model-bar://speed-up` and `codex-model-bar://speed-down` now send **one forward native cycle per wheel notch**. Codex does not provide a reverse-speed command, and Shift does not reverse its cycle. These URLs remain for existing external callers. Agentic Mouse now invokes the embedded native controller directly, without URLs or a running Model Bar; physical cells are unchanged.
-
-`codex-model-bar://speed-cancel` on release cancels later queued ratchets. The first admitted ratchet may finish; queued requests expire after 0.5 seconds and an admitted mouse request expires after two seconds. New hardware input or keyboard-owner changes stop further keys. Fixed URLs still reject paths, queries, fragments, credentials and ports.
-
-### Mouse reasoning
-
-From version 1.2.57, `codex-model-bar://reasoning-up` requests one higher reasoning level and `codex-model-bar://reasoning-down` one lower level. Agentic Mouse should open these in the background, just like the speed URLs, and send `codex-model-bar://reasoning-cancel` when the held gesture ends. All three URLs are fixed and reject extra paths, queries, fragments, credentials and ports.
-
-Mouse reasoning and the slider share `ReasoningSwitcher`, including the same intended-pane discovery, question-card exclusion, `SpeedInputFocus` handoff, configured Codex shortcuts and keyboard-owner restoration. A ratchet presses Codex's increase or decrease shortcut once without reading the model or level; Codex itself stops at the first or last level. A new hardware key or click stops the action. Release cancels queued ratchets; an admitted action may finish, but no mouse shortcut is posted after two seconds, and a request waiting over 0.5 seconds is discarded. These limits match mouse speed actions and can drop rapid ratchets under lag instead of replaying them later. Nothing confirms the result; the watcher simply shows Codex's next label. Changing this app does not itself update Agentic Mouse's mappings.
-
-Single-step native speed, configured/disabled shortcuts, layout-aware letter keys, private balanced event pairs, clipboard preservation, queued-release cancellation, expiry, reasoning boundaries and strict URLs have automated coverage. The native command handlers from the inspected Codex 26.1103 bundle also pass isolated tests with inert setting callbacks. These are separate from live Codex acceptance: no synthetic speed/model commands were sent to active chats during this update.
-
-Codex's full picker uses **Control+Shift+M**; recent models uses **Control+Command+M**. The latter is already the bar's working shortcut-opened model search route. **Option+Command+M** is not a default in the inspected command registry. The full picker has a different effort/model-selection layout; switching to it has no demonstrated speed benefit, so the existing model route and its draft guards remain.
-
-The slider and mouse deliberately keep native increase/decrease commands: these stop at the ends and retain the slider target, unlike a wrapping reasoning cycle. No extra Cycle reasoning shortcut is needed. Existing alternative bindings for the same direction are supported by Codex; the bar prefers an arrow binding when present.
-
-### Jump to the live Voice chat
-
-While a Codex Voice call is live, a small round button follows Codex’s floating Voice controls. Click it to open the chat that owns the call. The button runs the same Show Voice command as H Chat’s spoken shortcut. H Chat identifies the live call independently of the sidebar and opens its chat in the running Codex app.
-
-Compatible H Chat builds can request Ultrafast from Model Bar after opening a new Voice chat. Model Bar checks the exact open composer, keeps its model and reasoning, and reads back the selected speed. H Chat handles restoring the ordinary default and asks Model Bar to verify the selection again. This selection can apply to later turns. The opening turn has already started or may already have completed.
-
-Model Bar 1.2.89 can also accept an explicit Standard, Fast, or Ultrafast request from compatible H Chat builds for the current Voice chat. The available speeds depend on the selected model.
-
-This button requires [H Chat](https://github.com/EthanSK/hello-chat) build 1054 or later in Applications. If the helper is missing, too old, or unable to identify the call, the bar shows a short notice.
-
-## Limits and privacy
-
-- The bar works with the macOS Codex desktop app. It uses the app's Accessibility tree, window list, bundled app-server and `/model` menu. Codex updates can change those interfaces and require a bar update.
-- Accessibility access allows the app to inspect Codex's window and composer. The model switcher reads the draft before a search and when an abandoned search needs cleanup; the combined Astra action also reads it after choosing. The reasoning control reads the composer's model and effort title, and the speed button reads whether that button shows its speed icon. Speed requests retain the original input’s selection and use the Codex input’s character count when placing its caret; they do not read draft text or verify speed afterward. It does not store chat text or include telemetry. It stores your hidden-button choices in macOS preferences and caches model names and supported effort levels locally in Application Support.
-- Diagnostics stay on your Mac at `~/Library/Logs/Codex Model Bar/diagnostic.log`. They record app version, model/effort, opaque input and container identities, focus flags, lookup decisions, switch stages, timing and failure reasons. Ordinary model/reasoning actions record a request, not a confirmation. Toolbar focus handoffs record the original owner PID and whether restoration was confirmed. Confirmation for the combined Astra action records composer identity and replacement; abandoned-search cleanup records whether restoration was observed, text remains, or the draft was unreadable/changed. They exclude draft text, chat content, task titles and individual keystrokes. The current log and one previous log are each limited to 2 MiB and readable only by your macOS user. Include the relevant failure entries when reporting a problem; nothing is uploaded automatically.
-- A switch can stop when Codex is not ready, its menu has changed, or you are actively typing. The strip reports the failure. If an abandoned search is still visible but cannot safely be removed, it tells you what remains. An unavailable or changed draft is recorded as unverified, not proof of leftover text. A request that finishes at Return is not a guarantee that Codex accepted it; the background watcher reports the actual selection.
-- The Voice chat button reads the floating overlay to place itself. H Chat handles call identity and navigation after a click. The bar logs the command’s exit status.
-- Source builds use your local signing identity. Public downloads pass Developer ID signing, Apple notarization and Sparkle feed signing before publication.
-
-## Develop
-
-The toolbar reads live model titles every 250 ms while Codex is frontmost, but reuses attached composer controls for up to five seconds. Focus changes, actions and detached controls force discovery immediately. A missing composer backs off to one full walk per second. Embedded browser trees are excluded, and each AX queue work item drains its temporary Cocoa objects. The bounded diagnostic log records scan node counts and duration, plus this process's current/peak memory footprint once a minute, without chat or draft text.
-
-`swift test --scratch-path .build.noindex` runs model parsing, title matching, draft-text, placement, composer-focus and stale-read tests, plus AppKit layout and slider-drag tests. `Sources/CodexModelBarCore` contains the pure logic. `Sources/CodexModelBar` contains the AppKit panel, Codex window tracking, model-menu interaction and reasoning shortcut control. `scripts/make-icon.swift` is the editable icon source. `LEARNINGS.md` records observed compatibility and testing lessons.
-
-Contributions and issue reports are welcome. Please include the Codex desktop version and macOS version when reporting a model-switching problem, and remove personal task content from screenshots or logs.
-
-Source-available under [Apache License 2.0 with Commons Clause v1.0](LICENSE). You may use and modify the covered software, including internally at work, and redistribute it under these terms. Commons Clause restricts selling products or services whose value derives entirely or substantially from the software's functionality; it does not prohibit every commercial use. Earlier licenses and third-party rights remain in force. See [scope and release policy](LICENSING.md). Codex Model Bar is an independent side project, not affiliated with or endorsed by OpenAI or Anthropic. Codex, ChatGPT and Claude are trademarks of their respective owners.
-
-Agentic Mouse can request GPT-6 Astra with Ultrafast through the fixed local URL `codex-model-bar://astra-ultrafast`. The bar switches the focused composer using its existing model menu, then inspects `/ultrafast`. It selects the command only when Ultrafast is off and checks the command again to confirm it is on. Repeating the request keeps Ultrafast enabled. Unavailable commands, ambiguous entries, selected draft text or intervening input stop the action. This requires an eligible Codex account; it does not send a chat message. Live Codex UI acceptance of this new combined action remains unverified.
-
-## Release updates
-
-Push app changes to main with a new `VERSION` and a higher integer `BUILD_NUMBER`. GitHub-hosted runners run the tests, build both Mac architectures and record the source commit and archive hash. A disposable hosted Mac verifies that exact artifact, signs it with Developer ID, notarizes and staples it, then signs the update feed using its existing Sparkle key. The workflow publishes a draft only after these checks, marks it latest and verifies the downloaded public bytes. Existing release tags are never overwritten. See `.github/workflows/release.yml` and `scripts/release-app.py`.
-
-Provision repository Actions secrets `APPLE_CERTIFICATE_P12_BASE64`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `SPARKLE_ED25519_PRIVATE_KEY`. The certificate export must contain its private key. Preserve the Sparkle key matching the app's existing public key and account `com.ethansk.codex-model-bar`. An app-specific password authorizes notarization but cannot replace the Developer ID signing key.
-
-The workflow imports credentials into a temporary Keychain and downloads checksum-verified Sparkle 2.10.1 tools into the job's temporary directory. Publication uses the scoped GitHub job token. Cleanup removes signing material on success or failure, and GitHub discards the hosted Mac after the job. No personal Mac or saved personal GitHub login is required. A source build alone does not prove that signing or publication succeeded.
+*Codex, ChatGPT, Claude, Antigravity, and Gemini are trademarks of their respective owners. This project is an independent developer tool.*

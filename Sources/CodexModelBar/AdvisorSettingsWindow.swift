@@ -28,18 +28,28 @@ final class AdvisorSettingsWindowController: NSWindowController {
     init(geminiClient: GeminiClient = GeminiClient()) {
         self.geminiClient = geminiClient
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 620, height: 610),
+            contentRect: NSRect(x: 0, y: 0, width: 660, height: 640),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
         window.title = "Gemini Prompt Advisor & Optimizer Settings"
         window.isReleasedWhenClosed = false
-        window.center()
         super.init(window: window)
         buildUI()
+        contentViewSizeFit()
+        window.center()
         loadValues()
         refreshBackendStatus()
+    }
+
+    private func contentViewSizeFit() {
+        guard let window, let contentView = window.contentView else { return }
+        contentView.layoutSubtreeIfNeeded()
+        let fitting = contentView.fittingSize
+        if fitting.width > 0 && fitting.height > 0 {
+            window.setContentSize(NSSize(width: max(660, fitting.width), height: fitting.height))
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -65,6 +75,7 @@ final class AdvisorSettingsWindowController: NSWindowController {
             rootStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 20),
             rootStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
             rootStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -18),
+            contentView.widthAnchor.constraint(greaterThanOrEqualToConstant: 660),
         ])
 
         statusLabel.font = .systemFont(ofSize: 11.5)
@@ -97,6 +108,10 @@ final class AdvisorSettingsWindowController: NSWindowController {
         credGrid.column(at: 0).xPlacement = .trailing
         agyPathField.placeholderString = "~/.gemini/bin/agy (auto-detected if blank)"
         apiKeyField.placeholderString = "Optional — stored securely in macOS Keychain"
+        agyPathField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        apiKeyField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        agyPathField.widthAnchor.constraint(equalToConstant: 410).isActive = true
+        apiKeyField.widthAnchor.constraint(equalToConstant: 410).isActive = true
 
         let clearKeyBtn = NSButton(title: "Clear API Key", target: self, action: #selector(clearAPIKey))
         let openDBBtn = NSButton(title: "Open Model Database JSON", target: self, action: #selector(openModelDatabase))
@@ -147,6 +162,10 @@ final class AdvisorSettingsWindowController: NSWindowController {
         modelCombo.addItems(withObjectValues: GeminiTaskConfiguration.knownBaseModels.map(\.id))
 
         endpointField.placeholderString = "http://127.0.0.1:8099/v1"
+        endpointField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        modelCombo.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        endpointField.widthAnchor.constraint(equalToConstant: 410).isActive = true
+        modelCombo.widthAnchor.constraint(equalToConstant: 410).isActive = true
 
         let grid = NSGridView(views: [
             [makeFormLabel("Transport:"), transportPopup],
@@ -164,8 +183,19 @@ final class AdvisorSettingsWindowController: NSWindowController {
         let box = NSBox()
         box.title = title
         box.boxType = .primary
-        box.contentViewMargins = NSSize(width: 10, height: 10)
-        box.contentView = content
+        box.titlePosition = .atTop
+        content.translatesAutoresizingMaskIntoConstraints = false
+        if let container = box.contentView {
+            container.addSubview(content)
+            NSLayoutConstraint.activate([
+                content.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
+                content.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+                content.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+                content.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10),
+            ])
+        } else {
+            box.contentView = content
+        }
         return box
     }
 

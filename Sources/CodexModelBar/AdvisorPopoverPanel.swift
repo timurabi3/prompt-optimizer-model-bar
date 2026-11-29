@@ -122,6 +122,7 @@ final class AdvisorPopoverCoordinator {
 
     var currentThemeProfileForTesting: HostThemeProfile { currentTheme }
     var currentPanelAppearanceNameForTesting: NSAppearance.Name? { panel?.appearance?.name }
+    var panelForTesting: NSPanel? { panel }
 
     func setTheme(_ profile: HostThemeProfile) {
         currentTheme = profile

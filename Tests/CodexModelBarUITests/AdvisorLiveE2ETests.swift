@@ -82,7 +82,7 @@ final class AdvisorLiveE2ETests: XCTestCase {
 
         let service = AdvisorService()
         let original = """
-        bitte refactor ClaudeDesktopModelSwitcher.performApply in /Users/timur_Abi/All my Ai Projects/70_AI_Prompt_Advisor \
+        bitte refactor ClaudeDesktopModelSwitcher.performApply in /workspace/demo-project/Sources/Switcher.swift \
         damit webhook retries gegen https://api.example.invalid/v2/webhooks exponential backoff nutzen. \
         do not add external dependencies and dont break existing AX tests.
         """
@@ -101,7 +101,7 @@ final class AdvisorLiveE2ETests: XCTestCase {
         XCTAssertTrue(opt.optimizedByModel.contains("gemini-4-neon"), "Expected Gemini 4 Neon, got \(opt.optimizedByModel)")
         XCTAssertFalse(opt.optimizedPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         XCTAssertTrue(opt.optimizedPrompt.contains("ClaudeDesktopModelSwitcher.performApply"))
-        XCTAssertTrue(opt.optimizedPrompt.contains("/Users/timur_Abi/All my Ai Projects/70_AI_Prompt_Advisor"))
+        XCTAssertTrue(opt.optimizedPrompt.contains("/workspace/demo-project/Sources/Switcher.swift"))
         XCTAssertTrue(opt.optimizedPrompt.contains("https://api.example.invalid/v2/webhooks"))
         XCTAssertTrue(opt.optimizedPrompt.localizedCaseInsensitiveContains("dependencies"))
         XCTAssertNotEqual(opt.optimizedPrompt, original)

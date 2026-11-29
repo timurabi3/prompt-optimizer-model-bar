@@ -1,9 +1,6 @@
 # Releases use a disposable GitHub-hosted Mac. — GPT-6.1 Sol
 name: Publish signed app
 on:
-  push:
-    branches: [main]
-    paths: ['Sources/**', 'Tests/**', 'Resources/**', 'scripts/**', 'Package.*', 'VERSION', 'BUILD_NUMBER', 'release-config.json', '.github/workflows/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,7 +18,7 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      CODE_SIGN_IDENTITY: 'Developer ID Application: Ethan Sarif-Kattan (T34G959ZG8)'
+      CODE_SIGN_IDENTITY: ${{ vars.CODE_SIGN_IDENTITY }}
       NOTARY_PROFILE: ReleaseCI
       SPARKLE_ACCOUNT: com.ethansk.codex-model-bar
     steps:
