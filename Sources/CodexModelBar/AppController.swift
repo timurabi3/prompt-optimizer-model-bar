@@ -10,23 +10,26 @@ import CodexNativeControls
 ///  - `CurrentModelWatcher` highlights the open chat's model,
 ///  - `ModelSwitcher` performs a switch when a button is clicked.
 final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation {
-    /// One toolbar for one Codex window. An idle window's bar keeps its last reading: only the focused window is read live, so no extra background Accessibility walks (Ethan's multi-window default, 2026-11-08, Claude session 1b5d58ef).
+    /// One toolbar for one host window. An idle window's bar keeps its last reading: only the focused window is read live, so no extra background Accessibility walks (Ethan's multi-window default, 2026-11-08, Claude session 1b5d58ef).
     private struct WindowBar {
         let panel = BarPanel()
         let view = BarView(frame: .zero)
+        var host: TargetHostApp = .codex
     }
 
     private let tracker = CodexWindowTracker()
     private var bars: [CGWindowID: WindowBar] = [:]
-    private var latestReading: (selection: CurrentSelection, windowBounds: CGRect)? // Kept so a window's first reading is not lost when it arrives before the tracker has listed that window.
+    private var latestReading: (host: TargetHostApp, selection: CurrentSelection, windowBounds: CGRect)? // Kept so a window's first reading is not lost when it arrives before the tracker has listed that window.
     private let catalog = ModelCatalogService()
     private let watcher = CurrentModelWatcher()
     private let switcher = ModelSwitcher()
     private let claudeSwitcher = ClaudeDesktopModelSwitcher()
+    private let antigravitySwitcher = AntigravityIDEModelSwitcher()
     private let reasoningSwitcher = ReasoningSwitcher()
     private let speedSwitcher = SpeedSwitcher()
     private let advisorService = AdvisorService()
     private let advisorPopover = AdvisorPopoverCoordinator()
+    private let themeService = HostThemeService()
     private lazy var settingsWindow = AdvisorSettingsWindowController()
     private lazy var voiceSpeedCommand = VoiceSpeedCommand { [weak self] request, reply in
         guard let self else { reply(VoiceSpeedReceipt(request, reason: "bar-unavailable")); return }
@@ -39,6 +42,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     /// Every model Codex offers (before the user's show/hide choices).
     private var allModels: [CodexModel] = []
     private var claudeModels: [CodexModel] = ModelKnowledgeBase.claudeDesktopCatalogModels()
+    private var antigravityModels: [CodexModel] = ModelKnowledgeBase.antigravityCatalogModels(includeHidden: true)
     private var inFlightAdvisorToken: GeminiRequestToken?
     private weak var activeAdvisorAnchor: NSView?
     private var activeAdvisorHost: TargetHostApp = .codex
@@ -60,15 +64,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         switch host {
         case .codex: return allModels
         case .claudeDesktop: return claudeModels
+        case .antigravityIDE: return antigravityModels
         }
     }
 
     private func visibleModelsForHost(_ host: TargetHostApp) -> [CodexModel] {
+        let hidden = Preferences.hiddenModelIDs
         switch host {
-        case .codex: return visibleModels
+        case .codex:
+            return visibleModels
         case .claudeDesktop:
-            let hidden = Preferences.hiddenModelIDs
-            return claudeModels.filter { !$0.hidden && !hidden.contains($0.id) }
+            return claudeModels.filter {
+                !$0.hidden && $0.id.lowercased().hasPrefix("claude-") && !hidden.contains($0.id)
+            }
+        case .antigravityIDE:
+            return antigravityModels.filter { !$0.hidden && !hidden.contains($0.id) }
         }
     }
 
@@ -80,7 +90,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         AppSetup.start { [weak self] in self?.refreshModels(forceAppServer: true) }
         updater = AppUpdater(mayInstall: { [weak self] in
             guard let self else { return false }
-            return !self.switcher.isBusy && !self.claudeSwitcher.isBusy && !self.reasoningSwitcher.isBusy && !self.speedSwitcher.isBusy
+            return !self.switcher.isBusy && !self.claudeSwitcher.isBusy && !self.antigravitySwitcher.isBusy && !self.reasoningSwitcher.isBusy && !self.speedSwitcher.isBusy
         })
         updater?.start()
         // Instant startup from the cached list, then refresh from Codex itself.
@@ -105,14 +115,27 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
         watcher.onChange = { [weak self] selection, windowBounds in
             guard let self, let windowBounds else { return } // With no window to credit it to, every bar keeps its last reading.
-            self.latestReading = (selection, windowBounds)
+            self.latestReading = (host: self.watcher.activeHost, selection: selection, windowBounds: windowBounds)
             self.applyLatestReading()
         }
         watcher.onFocusChange = { [weak self] in
             self?.barViews.forEach { $0.cancelReasoningPreview() }
         }
         watcher.onFocusedWindowChange = { [weak self] in self?.tracker.fullScan() }
+        themeService.onThemeChange = { [weak self] host, profile in
+            guard let self else { return }
+            for bar in self.bars.values where bar.host == host {
+                bar.panel.applyTheme(profile)
+            }
+            if self.tracker.snapshot.activeHost == host {
+                self.advisorPopover.setTheme(profile)
+            }
+        }
+        themeService.start()
         tracker.onChange = { [weak self] snapshot in self?.layout(for: snapshot) }
+        tracker.onStaleAXTrustDetected = { [weak self] host in
+            self?.handleStaleAXTrust(for: host)
+        }
         tracker.start() // Click-to-focus was removed after unreliable live targeting; do not restore a guessed pane resolver (task 01a0d315-7d5e-7be0-bc08-80626ca0729b).
         voiceChatJump.start()
         voiceSpeedCommand.start()
@@ -132,6 +155,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         let host = snapshot.activeHost
         let hostModels = modelsForHost(host)
         let hostVisibleModels = visibleModelsForHost(host)
+        let theme = themeService.profile(for: host)
+        advisorPopover.setTheme(theme)
         watcher.update(pid: snapshot.activeIsFrontmost ? snapshot.activePID : nil, host: host, models: hostModels)
 
         let shownWindows = snapshot.shouldShowToolbar ? snapshot.activeTaskWindows.filter { !$0.isMostlyCovered } : [] // A covered window's bar hides; it would otherwise float over the window hiding it (Ethan's multi-window default, Claude session 1b5d58ef).
@@ -146,8 +171,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         for window in shownWindows {
             guard let windowScreen = screen(containing: window.frame) else { continue }
             let existingBar = bars[window.id]
-            let bar = existingBar ?? makeBar(for: window.id)
+            var bar = existingBar ?? makeBar(for: window.id, host: host)
+            bar.host = host
+            bars[window.id] = bar
             madeBar = madeBar || existingBar == nil
+            bar.panel.applyTheme(theme)
             bar.view.setHostApp(host)
             bar.view.setCatalogModels(hostModels)
             bar.view.setModels(hostVisibleModels)
@@ -190,11 +218,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         }
     }
 
-    /// Builds the bar for a newly seen window, already showing the current model list.
-    private func makeBar(for windowID: CGWindowID) -> WindowBar {
-        let host = tracker.snapshot.activeHost
-        let bar = WindowBar()
+    /// Builds the bar for a newly seen window, already showing the current host's model list and theme.
+    private func makeBar(for windowID: CGWindowID, host: TargetHostApp) -> WindowBar {
+        var bar = WindowBar()
+        bar.host = host
+        let theme = themeService.profile(for: host)
         bar.panel.contentView = bar.view
+        bar.panel.applyTheme(theme)
         bar.view.setHostApp(host)
         bar.view.onSelect = { [weak self] model in self?.switchTo(model, from: windowID) }
         bar.view.onSelectEffort = { [weak self] effort in self?.changeEffort(to: effort, from: windowID) }
@@ -217,9 +247,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     /// Shows the watcher's newest reading on the bar of the window it came from.
     private func applyLatestReading() {
         guard let reading = latestReading,
-              let window = tracker.snapshot.taskWindow(matching: reading.windowBounds), let bar = bars[window.id] else { return }
+              let window = tracker.snapshot.taskWindow(matching: reading.windowBounds),
+              let bar = bars[window.id],
+              bar.host == reading.host else { return }
         bar.view.setCurrentSelection(reading.selection)
-        if tracker.snapshot.activeHost == .codex {
+        if reading.host == .codex {
             let offered = allModels.first { $0.id == reading.selection.modelID }?.speedTiers ?? []
             bar.view.setCurrentSpeed(reading.selection.verifiedVoiceSpeed ??
                 speedSwitcher.observe(iconVisible: reading.selection.speedIconVisible, offered: offered,
@@ -268,11 +300,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         allModels = models
         let hidden = Preferences.hiddenModelIDs
         Log.info("catalog-apply known=[\(models.map(\.id).joined(separator: ","))] visible=[\(models.filter { !$0.hidden && !hidden.contains($0.id) }.map(\.id).joined(separator: ","))]")
+        for bar in bars.values where bar.host == .codex {
+            bar.view.setCatalogModels(allModels)
+            bar.view.setModels(visibleModels)
+        }
         if tracker.snapshot.activeHost == .codex {
-            barViews.forEach {
-                $0.setCatalogModels(allModels)
-                $0.setModels(visibleModels)
-            }
             watcher.update(pid: tracker.snapshot.codexIsFrontmost ? tracker.snapshot.codexPID : nil, host: .codex, models: allModels)
         }
         layout(for: tracker.snapshot)
@@ -355,9 +387,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     }
 
     private func changeEffort(to effort: String, from windowID: CGWindowID) {
-        if tracker.snapshot.activeHost == .claudeDesktop {
+        switch tracker.snapshot.activeHost {
+        case .claudeDesktop:
             applyClaudeSelection(modelID: nil, effort: effort, from: windowID, completion: nil)
             return
+        case .antigravityIDE:
+            applyAntigravitySelection(modelID: nil, effort: effort, from: windowID, completion: nil)
+            return
+        case .codex:
+            break
         }
         guard let modelID = bars[windowID]?.view.currentModelIdentifier else { return }
         changeEffort(.select(effort, modelID: modelID), from: windowID)
@@ -434,9 +472,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             updateTrustStatus(prompt: true)
             return
         }
-        if tracker.snapshot.activeHost == .claudeDesktop && !enableUltrafast {
-            applyClaudeSelection(modelID: model.id, effort: nil, from: windowID, completion: nil)
-            return
+        if !enableUltrafast {
+            switch tracker.snapshot.activeHost {
+            case .claudeDesktop:
+                applyClaudeSelection(modelID: model.id, effort: nil, from: windowID, completion: nil)
+                return
+            case .antigravityIDE:
+                applyAntigravitySelection(modelID: model.id, effort: nil, from: windowID, completion: nil)
+                return
+            case .codex:
+                break
+            }
         }
         guard let codex = tracker.codexApp else { return }
         let bar = actingBar(for: windowID)
@@ -485,6 +531,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     private var lastTrusted: Bool?
     private var hasPromptedForTrustThisLaunch = false
+    private var staleAXBlockedHost: TargetHostApp?
+    private static let lastAutoRelaunchKey = "lastAutoRelaunchForAXAt"
 
     private func updateTrustStatus(prompt: Bool) {
         let trusted = AX.isTrusted
@@ -493,9 +541,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             AX.requestTrust()
         }
         guard trusted != lastTrusted else { return }
+        let previouslyUntrusted = (lastTrusted == false)
         lastTrusted = trusted
         if trusted {
+            staleAXBlockedHost = nil
             barViews.forEach { $0.showStatus(nil) }
+            if previouslyUntrusted && relaunchAppIfNotRecentlyRelaunched(reason: "ax-trust-granted") {
+                return
+            }
             tracker.fullScan()
             watcher.refreshSoon()
         } else {
@@ -503,12 +556,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         }
     }
 
+    private func handleStaleAXTrust(for host: TargetHostApp) {
+        guard AX.isTrusted else { return }
+        if relaunchAppIfNotRecentlyRelaunched(reason: "stale-ax-ipc-\(host.rawValue)") {
+            return
+        }
+        staleAXBlockedHost = host
+        let msg = "Accessibility blocked for \(host.shortLabel) — click to fix"
+        for bar in bars.values where bar.host == host {
+            bar.view.showStatus(msg, color: .systemOrange, sticky: true)
+        }
+        actingBar(for: nil)?.showStatus(msg, color: .systemOrange, sticky: true)
+    }
+
     private func showAccessibilityStatus(on view: BarView) {
         view.showStatus("Allow Accessibility access to switch models", color: .systemOrange, sticky: true)
     }
 
     private func statusClicked() {
-        guard !AX.isTrusted else { return }
+        guard !AX.isTrusted || staleAXBlockedHost != nil else { return }
         presentAccessibilityHelp(anchor: actingBar(for: nil))
     }
 
@@ -516,6 +582,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    @discardableResult
+    private func relaunchAppIfNotRecentlyRelaunched(reason: String) -> Bool {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return false }
+        let now = Date().timeIntervalSince1970
+        let last = UserDefaults.standard.double(forKey: Self.lastAutoRelaunchKey)
+        if now - last < 60 {
+            Log.info("ax-auto-relaunch skipped cooldown reason=\(reason)")
+            return false
+        }
+        UserDefaults.standard.set(now, forKey: Self.lastAutoRelaunchKey)
+        UserDefaults.standard.synchronize()
+        Log.info("ax-auto-relaunch executing reason=\(reason)")
+        relaunchApp()
+        return true
     }
 
     private func relaunchApp() {
@@ -531,9 +613,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     private func presentAccessibilityHelp(anchor: NSView?) {
         updateTrustStatus(prompt: true)
+        let host = tracker.snapshot.activeHost
+        advisorPopover.setTheme(themeService.profile(for: host))
         advisorPopover.showAccessibilityGuide(
             anchor: anchor,
-            host: tracker.snapshot.activeHost,
+            host: host,
             onOpenSettings: { [weak self] in self?.openAccessibilitySettings() },
             onRestartApp: { [weak self] in self?.relaunchApp() }
         )
@@ -569,6 +653,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         advisorSettings.target = self
         menu.addItem(advisorSettings)
 
+        let appearanceItem = NSMenuItem(title: "Appearance", action: nil, keyEquivalent: "")
+        let appearanceMenu = NSMenu()
+        let currentOverride = Preferences.themeOverride
+        for pref in ThemeOverridePreference.allCases {
+            let item = NSMenuItem(title: pref.displayName, action: #selector(selectThemeOverride(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = pref.rawValue
+            item.state = (pref == currentOverride) ? .on : .off
+            appearanceMenu.addItem(item)
+        }
+        appearanceItem.submenu = appearanceMenu
+        menu.addItem(appearanceItem)
+
         menu.addItem(.separator())
         let check = NSMenuItem(title: "Check for updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         check.target = self
@@ -601,8 +698,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         if hidden.contains(id) { hidden.remove(id) } else { hidden.insert(id) }
         Preferences.hiddenModelIDs = hidden
         let host = tracker.snapshot.activeHost
-        barViews.forEach { $0.setModels(visibleModelsForHost(host)) }
+        let visible = visibleModelsForHost(host)
+        for bar in bars.values where bar.host == host {
+            bar.view.setModels(visible)
+        }
         layout(for: tracker.snapshot)
+    }
+
+    @objc private func selectThemeOverride(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let pref = ThemeOverridePreference(rawValue: raw) else { return }
+        Preferences.themeOverride = pref
+        themeService.refresh(force: true)
     }
 
     @objc private func refreshFromMenu() { refreshModels() }
@@ -662,7 +769,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     }
 
     private func windowBounds(for windowID: CGWindowID?, host: TargetHostApp) -> CGRect? {
-        let list = host == .codex ? tracker.snapshot.taskWindows : tracker.snapshot.claudeTaskWindows
+        let list: [CodexWindowTracker.TaskWindow]
+        switch host {
+        case .codex:
+            list = tracker.snapshot.taskWindows
+        case .claudeDesktop:
+            list = tracker.snapshot.claudeTaskWindows
+        case .antigravityIDE:
+            list = tracker.snapshot.antigravityTaskWindows
+        }
         if let windowID, let exact = list.first(where: { $0.id == windowID }) {
             return exact.bounds
         }
@@ -682,6 +797,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         activeAdvisorWindowID = windowID
 
         let evalConfig = AdvisorPreferences.evaluationConfig
+        advisorPopover.setTheme(themeService.profile(for: host))
         barViews.forEach { $0.setBusyAdvisor(recommend: true, optimize: false) }
         advisorPopover.showRecommendationLoading(anchor: anchor, host: host, modelName: evalConfig.resolvedModelID)
 
@@ -755,6 +871,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         activeAdvisorWindowID = windowID
 
         let optConfig = AdvisorPreferences.optimizationConfig
+        advisorPopover.setTheme(themeService.profile(for: host))
         barViews.forEach { $0.setBusyAdvisor(recommend: false, optimize: true) }
         advisorPopover.showOptimizationLoading(anchor: anchor, host: host, modelName: optConfig.resolvedModelID)
 
@@ -823,6 +940,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         switch host {
         case .claudeDesktop:
             applyClaudeSelection(modelID: rec.recommendedModelID, effort: rec.reasoningEffort, from: windowID) { [weak self] ok, msg in
+                self?.advisorPopover.markRecommendationApplied(success: ok, message: msg)
+            }
+        case .antigravityIDE:
+            applyAntigravitySelection(modelID: rec.recommendedModelID, effort: rec.reasoningEffort, from: windowID) { [weak self] ok, msg in
                 self?.advisorPopover.markRecommendationApplied(success: ok, message: msg)
             }
         case .codex:
@@ -920,6 +1041,48 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         }
     }
 
+    private enum HostSwitchOutcome {
+        case switched(CurrentSelection)
+        case alreadyCurrent(CurrentSelection)
+        case cancelledForTyping
+        case failed(String)
+    }
+
+    private func beginHostSelection(modelID: String?, effort: String?, from windowID: CGWindowID?) -> BarView? {
+        let bar = actingBar(for: windowID)
+        if let modelID { barViews.forEach { $0.setBusyModel(id: modelID) } }
+        if effort != nil { barViews.forEach { $0.setBusyReasoning(true) } }
+        bar?.showStatus(nil)
+        watcher.setSuspended(true)
+        return bar
+    }
+
+    private func finishHostSelection(
+        _ outcome: HostSwitchOutcome,
+        bar: BarView?,
+        completion: ((Bool, String?) -> Void)?
+    ) {
+        barViews.forEach {
+            $0.setBusyModel(id: nil)
+            $0.setBusyReasoning(false)
+        }
+        watcher.setSuspended(false)
+        watcher.refreshSoon()
+        updater?.resumeIfIdle()
+
+        switch outcome {
+        case .switched(let selection), .alreadyCurrent(let selection):
+            bar?.setCurrentSelection(selection)
+            completion?(true, nil)
+        case .cancelledForTyping:
+            bar?.showStatus("Switch cancelled while typing", color: .systemOrange)
+            completion?(false, "Cancelled while typing")
+        case .failed(let reason):
+            bar?.showStatus(reason, color: .systemRed)
+            completion?(false, reason)
+        }
+    }
+
     private func applyClaudeSelection(
         modelID: String?,
         effort: String?,
@@ -935,12 +1098,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             completion?(false, "Claude Desktop is not running.")
             return
         }
-        let bar = actingBar(for: windowID)
-        if let modelID { barViews.forEach { $0.setBusyModel(id: modelID) } }
-        if effort != nil { barViews.forEach { $0.setBusyReasoning(true) } }
-        bar?.showStatus(nil)
-        watcher.setSuspended(true)
-
+        let bar = beginHostSelection(modelID: modelID, effort: effort, from: windowID)
         let bounds = windowBounds(for: windowID, host: .claudeDesktop)
         claudeSwitcher.apply(
             modelID: modelID,
@@ -949,26 +1107,49 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             claudeApp: claude,
             windowBounds: bounds
         ) { [weak self] result in
-            guard let self else { return }
-            self.barViews.forEach {
-                $0.setBusyModel(id: nil)
-                $0.setBusyReasoning(false)
-            }
-            self.watcher.setSuspended(false)
-            self.watcher.refreshSoon()
-            self.updater?.resumeIfIdle()
-
+            let outcome: HostSwitchOutcome
             switch result {
-            case .switched(let selection), .alreadyCurrent(let selection):
-                bar?.setCurrentSelection(selection)
-                completion?(true, nil)
-            case .cancelledForTyping:
-                bar?.showStatus("Switch cancelled while typing", color: .systemOrange)
-                completion?(false, "Cancelled while typing")
-            case .failed(let reason):
-                bar?.showStatus(reason, color: .systemRed)
-                completion?(false, reason)
+            case .switched(let selection): outcome = .switched(selection)
+            case .alreadyCurrent(let selection): outcome = .alreadyCurrent(selection)
+            case .cancelledForTyping: outcome = .cancelledForTyping
+            case .failed(let reason): outcome = .failed(reason)
             }
+            self?.finishHostSelection(outcome, bar: bar, completion: completion)
+        }
+    }
+
+    private func applyAntigravitySelection(
+        modelID: String?,
+        effort: String?,
+        from windowID: CGWindowID?,
+        completion: ((Bool, String?) -> Void)?
+    ) {
+        guard AX.isTrusted else {
+            updateTrustStatus(prompt: true)
+            completion?(false, "Accessibility access required.")
+            return
+        }
+        guard let antigravity = tracker.antigravityApp else {
+            completion?(false, "Antigravity IDE is not running.")
+            return
+        }
+        let bar = beginHostSelection(modelID: modelID, effort: effort, from: windowID)
+        let bounds = windowBounds(for: windowID, host: .antigravityIDE)
+        antigravitySwitcher.apply(
+            modelID: modelID,
+            effort: effort,
+            allModels: antigravityModels,
+            antigravityApp: antigravity,
+            windowBounds: bounds
+        ) { [weak self] result in
+            let outcome: HostSwitchOutcome
+            switch result {
+            case .switched(let selection): outcome = .switched(selection)
+            case .alreadyCurrent(let selection): outcome = .alreadyCurrent(selection)
+            case .cancelledForTyping: outcome = .cancelledForTyping
+            case .failed(let reason): outcome = .failed(reason)
+            }
+            self?.finishHostSelection(outcome, bar: bar, completion: completion)
         }
     }
 

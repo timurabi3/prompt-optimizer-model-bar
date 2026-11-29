@@ -16,6 +16,11 @@ final class AdvisorLiveE2ETests: XCTestCase {
             ProcessInfo.processInfo.environment["CODEX_MODEL_BAR_LIVE_E2E"] == "1",
             "Set CODEX_MODEL_BAR_LIVE_E2E=1 to run live Gemini + Desktop E2E tests."
         )
+        if Thread.isMainThread {
+            _ = NSApplication.shared
+        } else {
+            DispatchQueue.main.sync { _ = NSApplication.shared }
+        }
     }
 
     func testLiveGeminiEvaluationDifferentiatesComplexity() throws {

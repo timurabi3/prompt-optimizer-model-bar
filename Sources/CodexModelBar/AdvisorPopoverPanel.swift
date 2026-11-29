@@ -89,6 +89,7 @@ final class AdvisorPopoverCoordinator {
 
     private(set) var activeMode: Mode?
     private var panel: AdvisorPopoverPanel?
+    private var currentTheme = HostThemeProfile(host: .codex, mode: .light, surfaceHex: nil, source: "default")
     private var currentRecommendation: ModelRecommendation?
     private var currentOptimization: PromptOptimizationResult?
     private var currentSnapshot: PromptSnapshot?
@@ -102,6 +103,7 @@ final class AdvisorPopoverCoordinator {
     var onOpenSettings: (() -> Void)?
 
     // Active panel control references for state updates
+    private weak var containerView: ThemedPopoverContainerView?
     private weak var statusSpinner: NSProgressIndicator?
     private weak var statusLabel: NSTextField?
     private weak var applyButton: NSButton?
@@ -109,12 +111,36 @@ final class AdvisorPopoverCoordinator {
     private weak var restoreButton: NSButton?
     private weak var copyButton: NSButton?
     private weak var warningLabel: NSTextField?
+    private weak var scrollView: NSScrollView?
     private weak var editorTextView: NSTextView?
 
     var isVisible: Bool { panel?.isVisible == true }
 
     var primaryActionButtonTitleForTesting: String? {
         activeMode == .optimization ? replaceButton?.title : applyButton?.title
+    }
+
+    var currentThemeProfileForTesting: HostThemeProfile { currentTheme }
+    var currentPanelAppearanceNameForTesting: NSAppearance.Name? { panel?.appearance?.name }
+
+    func setTheme(_ profile: HostThemeProfile) {
+        currentTheme = profile
+        guard let panel else { return }
+        let targetAppearance = HostThemePalette.appearance(for: profile)
+        if panel.appearance != targetAppearance {
+            panel.appearance = targetAppearance
+        }
+        containerView?.themeProfile = profile
+        let accent = HostThemePalette.accentColor(for: profile)
+        (applyButton as? PrimaryPopoverButton)?.accentColor = accent
+        (replaceButton as? PrimaryPopoverButton)?.accentColor = accent
+        if let scrollView {
+            scrollView.backgroundColor = HostThemePalette.editorBackgroundColor(for: profile)
+        }
+        if let editorTextView {
+            editorTextView.textColor = HostThemePalette.primaryLabelColor(for: profile)
+            editorTextView.insertionPointColor = accent
+        }
     }
 
     func close() {
@@ -201,7 +227,7 @@ final class AdvisorPopoverCoordinator {
             grid.addArrangedSubview(makeKeyValueRow(
                 key: "Recommended model:",
                 value: rec.recommendedModelName,
-                badgeColor: .controlAccentColor
+                badgeColor: HostThemePalette.accentColor(for: currentTheme)
             ))
             grid.addArrangedSubview(makeKeyValueRow(
                 key: "Reasoning effort:",
@@ -359,19 +385,23 @@ final class AdvisorPopoverCoordinator {
                 hostLabel: snapshot.host.shortLabel
             )
 
+            let accent = HostThemePalette.accentColor(for: currentTheme)
             let scrollView = NSScrollView()
             scrollView.hasVerticalScroller = true
             scrollView.borderType = .bezelBorder
             scrollView.drawsBackground = true
-            scrollView.backgroundColor = NSColor.textBackgroundColor.withAlphaComponent(0.7)
+            scrollView.backgroundColor = HostThemePalette.editorBackgroundColor(for: currentTheme)
             scrollView.translatesAutoresizingMaskIntoConstraints = false
+            self.scrollView = scrollView
 
             let textView = NSTextView()
             textView.isEditable = true
             textView.isSelectable = true
             textView.isRichText = false
             textView.font = .systemFont(ofSize: 12.5)
-            textView.textColor = .labelColor
+            textView.textColor = HostThemePalette.primaryLabelColor(for: currentTheme)
+            textView.insertionPointColor = accent
+            textView.drawsBackground = false
             textView.textContainerInset = NSSize(width: 8, height: 8)
             textView.string = result.optimizedPrompt
             textView.autoresizingMask = [.width]
@@ -629,17 +659,14 @@ final class AdvisorPopoverCoordinator {
         activeMode = mode
 
         let newPanel = AdvisorPopoverPanel(allowsKeyFocus: allowsKeyFocus)
+        newPanel.appearance = HostThemePalette.appearance(for: currentTheme)
         newPanel.onClose = { [weak self] in self?.close() }
 
-        let container = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
-        container.material = .popover
+        let container = ThemedPopoverContainerView(frame: NSRect(origin: .zero, size: size))
         container.blendingMode = .behindWindow
         container.state = .active
-        container.wantsLayer = true
-        container.layer?.cornerRadius = 11
-        container.layer?.masksToBounds = true
-        container.layer?.borderWidth = 0.5
-        container.layer?.borderColor = NSColor.separatorColor.cgColor
+        container.themeProfile = currentTheme
+        self.containerView = container
 
         build(container)
         newPanel.contentView = container
@@ -650,7 +677,7 @@ final class AdvisorPopoverCoordinator {
     private func makeHeader(title: String, symbolName: String, hostLabel: String) -> NSView {
         let icon = NSImageView()
         icon.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
-        icon.contentTintColor = .controlAccentColor
+        icon.contentTintColor = HostThemePalette.accentColor(for: currentTheme)
         icon.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             icon.widthAnchor.constraint(equalToConstant: 15),
@@ -659,8 +686,13 @@ final class AdvisorPopoverCoordinator {
 
         let titleField = NSTextField(labelWithString: title)
         titleField.font = .systemFont(ofSize: 13, weight: .semibold)
+        titleField.textColor = HostThemePalette.primaryLabelColor(for: currentTheme)
 
-        let hostPill = makePill(hostLabel, background: NSColor.labelColor.withAlphaComponent(0.08), textColor: .secondaryLabelColor)
+        let hostPill = makePill(
+            hostLabel,
+            background: HostThemePalette.hostBadgeFill(for: currentTheme),
+            textColor: HostThemePalette.secondaryLabelColor(for: currentTheme)
+        )
 
         let gearBtn = NSButton()
         gearBtn.isBordered = false
@@ -731,10 +763,7 @@ final class AdvisorPopoverCoordinator {
         field.textColor = textColor
         field.translatesAutoresizingMaskIntoConstraints = false
 
-        let pill = NSView()
-        pill.wantsLayer = true
-        pill.layer?.backgroundColor = background.cgColor
-        pill.layer?.cornerRadius = 5
+        let pill = ThemedPillView(backgroundColor: background)
         pill.addSubview(field)
         NSLayoutConstraint.activate([
             field.topAnchor.constraint(equalTo: pill.topAnchor, constant: 2),
@@ -767,6 +796,7 @@ final class AdvisorPopoverCoordinator {
         switch style {
         case .primary:
             let primary = PrimaryPopoverButton(title: title, target: nil, action: nil)
+            primary.accentColor = HostThemePalette.accentColor(for: currentTheme)
             primary.setContentHuggingPriority(.required, for: .horizontal)
             primary.setContentCompressionResistancePriority(.required, for: .horizontal)
             btn = primary
@@ -784,8 +814,72 @@ final class AdvisorPopoverCoordinator {
     }
 }
 
+/// Appearance-aware backdrop container for advisor popovers.
+private final class ThemedPopoverContainerView: NSVisualEffectView {
+    var themeProfile = HostThemeProfile(host: .codex, mode: .light, surfaceHex: nil, source: "default") {
+        didSet {
+            guard oldValue != themeProfile else { return }
+            refreshChrome()
+        }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 11
+        layer?.masksToBounds = true
+        layer?.borderWidth = 0.5
+        refreshChrome()
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshChrome()
+    }
+
+    private func refreshChrome() {
+        let profile = themeProfile
+        material = HostThemePalette.popoverMaterial(for: profile)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = HostThemePalette.surfaceOverlayColor(for: profile).cgColor
+            layer?.borderColor = HostThemePalette.borderColor(for: profile).cgColor
+        }
+    }
+}
+
+private final class ThemedPillView: NSView {
+    private let fillColor: NSColor
+
+    init(backgroundColor: NSColor) {
+        self.fillColor = backgroundColor
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 5
+        refreshFill()
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshFill()
+    }
+
+    private func refreshFill() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = fillColor.cgColor
+        }
+    }
+}
+
 /// Prominent accent-filled CTA button that stays clearly highlighted inside non-activating floating panels.
 private final class PrimaryPopoverButton: NSButton {
+    var accentColor: NSColor = .controlAccentColor {
+        didSet { updateAppearance() }
+    }
+
     override var title: String {
         didSet { updateAppearance() }
     }
@@ -828,9 +922,11 @@ private final class PrimaryPopoverButton: NSButton {
     }
 
     private func updateAppearance() {
-        let accent = NSColor.controlAccentColor
+        let accent = accentColor
         let alpha: CGFloat = !isEnabled ? 0.45 : (isHighlighted ? 0.78 : 1.0)
-        layer?.backgroundColor = accent.withAlphaComponent(alpha).cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = accent.withAlphaComponent(alpha).cgColor
+        }
 
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center

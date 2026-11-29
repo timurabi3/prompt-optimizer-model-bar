@@ -57,9 +57,17 @@ enum ClaudeDesktopUI {
                 }
             }
 
-            if role == kAXPopUpButtonRole as String,
-               title.hasPrefix("Model:") || AX.string(node, kAXDescriptionAttribute).hasPrefix("Model:") {
-                hasModelButton = true
+            if role == kAXPopUpButtonRole as String {
+                let desc = AX.string(node, kAXDescriptionAttribute)
+                if title.hasPrefix("Model:") || desc.hasPrefix("Model:") {
+                    hasModelButton = true
+                } else {
+                    let combined = title + " " + desc
+                    if combined.contains("Sonnet") || combined.contains("Opus")
+                        || combined.contains("Haiku") || combined.contains("Fable") {
+                        hasModelButton = true
+                    }
+                }
             }
 
             if role == kAXTextAreaRole as String {
@@ -356,13 +364,13 @@ final class ClaudeDesktopModelSwitcher {
                 return ClaudeModelParsing.selection(forButtonTitle: AX.title(btn), among: allModels).modelID == targetModelID
             }
             // Wait for Step 1's popover to finish dismissing (or close it cleanly) so Step 2 opens a fresh menu for the new model.
-            if !CodexControlWait.until(timeout: 0.4, { ClaudeDesktopUI.menuItems(in: window).isEmpty }) {
+            if !CodexControlWait.until(timeout: 0.45, { ClaudeDesktopUI.menuItems(in: window).isEmpty }) {
                 closePopoverIfOpen(in: window, pid: pid)
                 _ = CodexControlWait.until(timeout: 0.5) {
                     ClaudeDesktopUI.menuItems(in: window).isEmpty
                 }
             }
-            usleep(60_000)
+            usleep(160_000)
         }
 
         // Step 2: Switch reasoning effort if requested.
@@ -430,10 +438,21 @@ final class ClaudeDesktopModelSwitcher {
         if ClaudeDesktopUI.menuItems(in: window).contains(where: { AX.title($0).lowercased().hasPrefix("effort") }) {
             return true
         }
-        guard !Keyboard.userInteracted(since: started), AX.press(button) else { return false }
-        return CodexControlWait.until(timeout: 1.2) {
-            !Keyboard.userInteracted(since: started) && !ClaudeDesktopUI.menuItems(in: window).isEmpty
+        for attempt in 0..<2 {
+            if Keyboard.userInteracted(since: started) { return false }
+            let target = (attempt == 0) ? button : (ClaudeDesktopUI.locate(in: window).modelButton ?? button)
+            guard AX.press(target) else {
+                usleep(120_000)
+                continue
+            }
+            if CodexControlWait.until(timeout: 0.85, {
+                !Keyboard.userInteracted(since: started) && !ClaudeDesktopUI.menuItems(in: window).isEmpty
+            }) {
+                return true
+            }
+            usleep(100_000)
         }
+        return false
     }
 
     private static func closePopoverIfOpen(in window: AXUIElement, pid: pid_t) {

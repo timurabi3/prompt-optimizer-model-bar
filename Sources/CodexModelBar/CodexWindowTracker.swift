@@ -44,13 +44,51 @@ final class CodexWindowTracker {
         var claudeIsFrontmost: Bool = false
         var claudeTaskWindows: [TaskWindow] = []
         var claudeFocusedWindowID: CGWindowID? = nil
+
+        /// Running Antigravity IDE app, if any.
+        var antigravityPID: pid_t? = nil
+        var antigravityWindowFrame: CGRect? = nil
+        var antigravityIsFrontmost: Bool = false
+        var antigravityTaskWindows: [TaskWindow] = []
+        var antigravityFocusedWindowID: CGWindowID? = nil
+
         var activeHost: TargetHostApp = .codex
 
-        var activePID: pid_t? { activeHost == .codex ? codexPID : claudePID }
-        var activeIsFrontmost: Bool { activeHost == .codex ? codexIsFrontmost : claudeIsFrontmost }
-        var activeWindowFrame: CGRect? { activeHost == .codex ? windowFrame : claudeWindowFrame }
-        var activeTaskWindows: [TaskWindow] { activeHost == .codex ? taskWindows : claudeTaskWindows }
-        var activeFocusedWindowID: CGWindowID? { activeHost == .codex ? focusedWindowID : claudeFocusedWindowID }
+        var activePID: pid_t? {
+            switch activeHost {
+            case .codex: return codexPID
+            case .claudeDesktop: return claudePID
+            case .antigravityIDE: return antigravityPID
+            }
+        }
+        var activeIsFrontmost: Bool {
+            switch activeHost {
+            case .codex: return codexIsFrontmost
+            case .claudeDesktop: return claudeIsFrontmost
+            case .antigravityIDE: return antigravityIsFrontmost
+            }
+        }
+        var activeWindowFrame: CGRect? {
+            switch activeHost {
+            case .codex: return windowFrame
+            case .claudeDesktop: return claudeWindowFrame
+            case .antigravityIDE: return antigravityWindowFrame
+            }
+        }
+        var activeTaskWindows: [TaskWindow] {
+            switch activeHost {
+            case .codex: return taskWindows
+            case .claudeDesktop: return claudeTaskWindows
+            case .antigravityIDE: return antigravityTaskWindows
+            }
+        }
+        var activeFocusedWindowID: CGWindowID? {
+            switch activeHost {
+            case .codex: return focusedWindowID
+            case .claudeDesktop: return claudeFocusedWindowID
+            case .antigravityIDE: return antigravityFocusedWindowID
+            }
+        }
 
         var shouldShowToolbar: Bool {
             switch activeHost {
@@ -58,6 +96,8 @@ final class CodexWindowTracker {
                 return codexPID != nil && (windowFrame != nil || !taskWindows.isEmpty) && (codexIsFrontmost || toolbarContextIsActive) // Keep Codex's Flow/accessory focus handoff visible, but do not float over unrelated work just because mirrored HUDs exist (task 01a0d315-7d5e-7be0-bc08-80626ca0729b).
             case .claudeDesktop:
                 return claudePID != nil && (claudeWindowFrame != nil || !claudeTaskWindows.isEmpty) && (claudeIsFrontmost || toolbarContextIsActive)
+            case .antigravityIDE:
+                return antigravityPID != nil && (antigravityWindowFrame != nil || !antigravityTaskWindows.isEmpty) && (antigravityIsFrontmost || toolbarContextIsActive)
             }
         }
 
@@ -66,19 +106,24 @@ final class CodexWindowTracker {
             if !isCompanion { lastDirectApplicationPID = pid }
             codexIsFrontmost = codexPID != nil && pid == codexPID
             claudeIsFrontmost = claudePID != nil && pid == claudePID
+            antigravityIsFrontmost = antigravityPID != nil && pid == antigravityPID
 
             if codexIsFrontmost {
                 activeHost = .codex
             } else if claudeIsFrontmost {
                 activeHost = .claudeDesktop
+            } else if antigravityIsFrontmost {
+                activeHost = .antigravityIDE
             } else if let claudePID, lastDirectApplicationPID == claudePID {
                 activeHost = .claudeDesktop
+            } else if let antigravityPID, lastDirectApplicationPID == antigravityPID {
+                activeHost = .antigravityIDE
             } else {
                 activeHost = .codex
             }
 
-            let targetPID = activeHost == .codex ? codexPID : claudePID
-            let targetFrontmost = activeHost == .codex ? codexIsFrontmost : claudeIsFrontmost
+            let targetPID = activePID
+            let targetFrontmost = activeIsFrontmost
             toolbarContextIsActive = targetPID != nil && lastDirectApplicationPID == targetPID && (targetFrontmost || isCompanion)
         }
 
@@ -96,13 +141,20 @@ final class CodexWindowTracker {
     }
 
     var onChange: ((Snapshot) -> Void)?
+    var onStaleAXTrustDetected: ((TargetHostApp) -> Void)?
     private(set) var snapshot = Snapshot(codexPID: nil, windowFrame: nil, codexIsFrontmost: false)
 
     private var trackedWindowID: CGWindowID?
     private var trackedClaudeWindowID: CGWindowID?
+    private var trackedAntigravityWindowID: CGWindowID?
     private var lastKnownCodexPID: pid_t?
     private var lastKnownClaudePID: pid_t?
+    private var lastKnownAntigravityPID: pid_t?
     private var lastClaudeScanDiagnostic = ""
+    private var lastAntigravityScanDiagnostic = ""
+    private var claudeAXAPIDisabledCount = 0
+    private var codexAXAPIDisabledCount = 0
+    private var antigravityAXAPIDisabledCount = 0
     private var agentFlowPanelWindowIDs: [CGWindowID] = []
     private var fastTimer: Timer?
     private var slowTimer: Timer?
@@ -163,6 +215,25 @@ final class CodexWindowTracker {
         return nil
     }
 
+    /// The running Antigravity IDE app, if any.
+    var antigravityApp: NSRunningApplication? {
+        for bundleID in AppInfo.antigravityBundleIDs {
+            if let app = resolveRunningApp(bundleID: bundleID, cachedPID: lastKnownAntigravityPID) {
+                lastKnownAntigravityPID = app.processIdentifier
+                return app
+            }
+        }
+        if let pid = snapshot.antigravityPID,
+           let previous = NSRunningApplication(processIdentifier: pid),
+           !previous.isTerminated,
+           let bid = previous.bundleIdentifier,
+           AppInfo.antigravityBundleIDs.contains(bid) {
+            lastKnownAntigravityPID = pid
+            return previous
+        }
+        return nil
+    }
+
     private func resolveRunningApp(bundleID: String, cachedPID: pid_t?) -> NSRunningApplication? {
         if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
             .first(where: { !$0.isTerminated }) {
@@ -185,20 +256,23 @@ final class CodexWindowTracker {
         switch host {
         case .codex: return codexApp
         case .claudeDesktop: return claudeApp
+        case .antigravityIDE: return antigravityApp
         }
     }
 
     // MARK: - Scanning
 
-    /// Full window-list scan: choose the Codex and Claude Code windows to follow.
+    /// Full window-list scan: choose the Codex, Claude Code, and Antigravity IDE windows to follow.
     func fullScan() {
         guard !scanInFlight else { return }
         let codex = codexApp
         let claude = claudeApp
-        if codex == nil && claude == nil {
+        let antigravity = antigravityApp
+        if codex == nil && claude == nil && antigravity == nil {
             if let previousPID = snapshot.codexPID { Log.info("codex-discovery no-live-app previous-pid=\(previousPID)") }
             trackedWindowID = nil
             trackedClaudeWindowID = nil
+            trackedAntigravityWindowID = nil
             var empty = Snapshot(codexPID: nil, windowFrame: nil, codexIsFrontmost: false)
             updateForeground(in: &empty)
             publish(empty)
@@ -206,6 +280,7 @@ final class CodexWindowTracker {
         }
         let codexPID = codex?.processIdentifier
         let claudePID = claude?.processIdentifier
+        let antigravityPID = antigravity?.processIdentifier
         let agentFlowPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: AppInfo.agentFlowBundleID)
             .map(\.processIdentifier))
         scanInFlight = true
@@ -213,8 +288,14 @@ final class CodexWindowTracker {
             let needsMainWindow = AX.isTrusted
             var codexMainFrame: CGRect?
             var codexStandardFrames: [CGRect] = []
-            if let codexPID {
-                let mainWindow: AXUIElement? = AX.attribute(AXUIElementCreateApplication(codexPID), kAXMainWindowAttribute)
+            var codexAXErr: AXError = .success
+            if needsMainWindow, let codexPID {
+                let codexAppAX = AXUIElementCreateApplication(codexPID)
+                var rawMain: AnyObject?
+                codexAXErr = AXUIElementCopyAttributeValue(codexAppAX, kAXMainWindowAttribute as CFString, &rawMain)
+                let mainWindow: AXUIElement? = (codexAXErr == .success)
+                    ? rawMain.flatMap { CFGetTypeID($0) == AXUIElementGetTypeID() ? ($0 as! AXUIElement) : nil }
+                    : nil
                 codexMainFrame = mainWindow.flatMap(Self.axFrame)
                 codexStandardFrames = Self.standardWindowFrames(pid: codexPID)
             }
@@ -224,36 +305,78 @@ final class CodexWindowTracker {
             var claudeAXErr: AXError = .success
             var claudeAXWinCount = 0
             var claudeStdWinCount = 0
-            var claudeScanReason = "no-pid"
-            if let claudePID {
+            var claudeScanReason = needsMainWindow ? "no-pid" : "untrusted"
+            if needsMainWindow, let claudePID {
                 let axApp = AXUIElementCreateApplication(claudePID)
-                if needsMainWindow { AX.enableWebAccessibility(pid: claudePID) }
+                AX.enableWebAccessibility(pid: claudePID)
                 let mainWindow: AXUIElement? = AX.attribute(axApp, kAXMainWindowAttribute)
                 var rawWins: AnyObject?
                 claudeAXErr = AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &rawWins)
-                let allAXWindows = (rawWins as? [AXUIElement]) ?? []
-                claudeAXWinCount = allAXWindows.count
-                let standardClaudeWindows = allAXWindows.filter {
-                    AX.string($0, kAXSubroleAttribute) == kAXStandardWindowSubrole as String
-                }
-                claudeStdWinCount = standardClaudeWindows.count
-                var reasons: [String] = []
-                for win in standardClaudeWindows {
-                    if !needsMainWindow {
-                        if let f = Self.axFrame(win) { claudeCodeFrames.append(f) }
-                        reasons.append("untrusted")
-                    } else {
+                if claudeAXErr == .apiDisabled {
+                    claudeScanReason = "ax-api-disabled-stale-session"
+                } else {
+                    let allAXWindows = (rawWins as? [AXUIElement]) ?? []
+                    claudeAXWinCount = allAXWindows.count
+                    let standardClaudeWindows = allAXWindows.filter {
+                        AX.string($0, kAXSubroleAttribute) == kAXStandardWindowSubrole as String
+                    }
+                    claudeStdWinCount = standardClaudeWindows.count
+                    var reasons: [String] = []
+                    for win in standardClaudeWindows {
                         let diag = ClaudeDesktopUI.claudeCodeCheckDiagnostic(win)
                         reasons.append(diag.reason)
                         if diag.isCode, let f = Self.axFrame(win) { claudeCodeFrames.append(f) }
                     }
+                    claudeScanReason = reasons.isEmpty ? "no-std-wins" : reasons.joined(separator: ",")
+                    if let mainWindow, let frame = Self.axFrame(mainWindow),
+                       claudeCodeFrames.contains(where: { Self.sameFrame($0, frame) }) {
+                        claudeMainFrame = frame
+                    } else {
+                        claudeMainFrame = claudeCodeFrames.first
+                    }
                 }
-                claudeScanReason = reasons.isEmpty ? "no-std-wins" : reasons.joined(separator: ",")
-                if let mainWindow, let frame = Self.axFrame(mainWindow),
-                   (!needsMainWindow || claudeCodeFrames.contains(where: { Self.sameFrame($0, frame) })) {
-                    claudeMainFrame = frame
+            }
+
+            var antigravityMainFrame: CGRect?
+            var antigravityFrames: [CGRect] = []
+            var antigravityAXErr: AXError = .success
+            var antigravityAXWinCount = 0
+            var antigravityStdWinCount = 0
+            var antigravityReason = needsMainWindow ? "no-pid" : "untrusted"
+            if needsMainWindow, let antigravityPID {
+                let axApp = AXUIElementCreateApplication(antigravityPID)
+                AX.enableWebAccessibility(pid: antigravityPID)
+                let mainWindow: AXUIElement? = AX.attribute(axApp, kAXMainWindowAttribute)
+                var rawWins: AnyObject?
+                antigravityAXErr = AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &rawWins)
+                if antigravityAXErr == .apiDisabled {
+                    antigravityReason = "ax-api-disabled-stale-session"
                 } else {
-                    claudeMainFrame = claudeCodeFrames.first
+                    let allAXWindows = (rawWins as? [AXUIElement]) ?? []
+                    antigravityAXWinCount = allAXWindows.count
+                    let stdWindows = allAXWindows.filter {
+                        AX.string($0, kAXSubroleAttribute) == kAXStandardWindowSubrole as String
+                    }
+                    antigravityStdWinCount = stdWindows.count
+                    var reasons: [String] = []
+                    for win in stdWindows {
+                        let located = AntigravityIDEUI.locate(in: win)
+                        if located.composer != nil || located.modelButton != nil {
+                            if let f = Self.axFrame(win) { antigravityFrames.append(f) }
+                            reasons.append("agent-ready")
+                        } else if let f = Self.axFrame(win) {
+                            // Still follow single main IDE window cleanly if Agent sidebar isn't expanded yet.
+                            antigravityFrames.append(f)
+                            reasons.append("ide-window")
+                        }
+                    }
+                    antigravityReason = reasons.isEmpty ? "no-std-wins" : reasons.joined(separator: ",")
+                    if let mainWindow, let frame = Self.axFrame(mainWindow),
+                       antigravityFrames.contains(where: { Self.sameFrame($0, frame) }) {
+                        antigravityMainFrame = frame
+                    } else {
+                        antigravityMainFrame = antigravityFrames.first
+                    }
                 }
             }
 
@@ -262,9 +385,38 @@ final class CodexWindowTracker {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.scanInFlight = false
-                guard self.codexApp?.processIdentifier == codexPID && self.claudeApp?.processIdentifier == claudePID else {
+                guard self.codexApp?.processIdentifier == codexPID
+                    && self.claudeApp?.processIdentifier == claudePID
+                    && self.antigravityApp?.processIdentifier == antigravityPID else {
                     self.fullScan()
                     return
+                }
+
+                if needsMainWindow && antigravityPID != nil && antigravityAXErr == .apiDisabled {
+                    self.antigravityAXAPIDisabledCount += 1
+                    if self.antigravityAXAPIDisabledCount == 2 {
+                        self.onStaleAXTrustDetected?(.antigravityIDE)
+                    }
+                } else {
+                    self.antigravityAXAPIDisabledCount = 0
+                }
+
+                if needsMainWindow && codexPID != nil && codexAXErr == .apiDisabled {
+                    self.codexAXAPIDisabledCount += 1
+                    if self.codexAXAPIDisabledCount == 2 {
+                        self.onStaleAXTrustDetected?(.codex)
+                    }
+                } else {
+                    self.codexAXAPIDisabledCount = 0
+                }
+
+                if needsMainWindow && claudePID != nil && claudeAXErr == .apiDisabled {
+                    self.claudeAXAPIDisabledCount += 1
+                    if self.claudeAXAPIDisabledCount == 2 {
+                        self.onStaleAXTrustDetected?(.claudeDesktop)
+                    }
+                } else {
+                    self.claudeAXAPIDisabledCount = 0
                 }
 
                 let chosenCodex = codexPID.flatMap { pid in
@@ -319,12 +471,48 @@ final class CodexWindowTracker {
                 }
                 self.trackedClaudeWindowID = chosenClaude?.0
 
+                let chosenAntigravity: (CGWindowID, CGRect)?
+                let antigravityWindows: [TaskWindow]
+                if let antigravityPID {
+                    if needsMainWindow && antigravityFrames.isEmpty {
+                        chosenAntigravity = nil
+                        antigravityWindows = []
+                    } else {
+                        chosenAntigravity = Self.chooseWindow(in: infos, pid: antigravityPID, mainFrame: antigravityMainFrame,
+                                                              needsMainWindow: needsMainWindow, minimumSize: self.minimumSize,
+                                                              previousWindowID: self.trackedAntigravityWindowID)
+                        antigravityWindows = Self.taskWindows(in: infos, pid: antigravityPID, standardWindowFrames: antigravityFrames,
+                                                              chosenWindowID: chosenAntigravity?.0,
+                                                              previousWindowIDs: needsMainWindow ? Set(self.snapshot.antigravityTaskWindows.map(\.id)) : [],
+                                                              minimumSize: self.minimumSize)
+                    }
+                } else {
+                    chosenAntigravity = nil
+                    antigravityWindows = []
+                }
+                let antigravityCGWins = antigravityPID.map { pid in
+                    infos.filter { ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }.count
+                } ?? 0
+                let antigravityDiag = "antigravity-scan trusted=\(needsMainWindow) pid=\(antigravityPID.map(String.init) ?? "none") axErr=\(antigravityAXErr.rawValue) axWins=\(antigravityAXWinCount) stdWins=\(antigravityStdWinCount) agentFrames=\(antigravityFrames.count) cgWins=\(antigravityCGWins) chosen=\(chosenAntigravity.map { String($0.0) } ?? "none") reason=\(antigravityReason)"
+                if self.lastAntigravityScanDiagnostic != antigravityDiag {
+                    self.lastAntigravityScanDiagnostic = antigravityDiag
+                    Log.info(antigravityDiag)
+                }
+                if self.trackedAntigravityWindowID != chosenAntigravity?.0 {
+                    Log.info("window-anchor host=antigravity id=\(chosenAntigravity.map { String($0.0) } ?? "none")")
+                }
+                self.trackedAntigravityWindowID = chosenAntigravity?.0
+
                 var next = Snapshot(codexPID: codexPID, windowFrame: chosenCodex.map { Self.cocoa($0.1) },
                                     codexIsFrontmost: false, agentFlowPanelFrames: panels.map { Self.cocoa($0.1) },
                                     taskWindows: codexWindows, focusedWindowID: chosenCodex?.0,
                                     claudePID: claudePID, claudeWindowFrame: chosenClaude.map { Self.cocoa($0.1) },
                                     claudeIsFrontmost: false, claudeTaskWindows: claudeWindows,
-                                    claudeFocusedWindowID: chosenClaude?.0, activeHost: .codex)
+                                    claudeFocusedWindowID: chosenClaude?.0,
+                                    antigravityPID: antigravityPID, antigravityWindowFrame: chosenAntigravity.map { Self.cocoa($0.1) },
+                                    antigravityIsFrontmost: false, antigravityTaskWindows: antigravityWindows,
+                                    antigravityFocusedWindowID: chosenAntigravity?.0,
+                                    activeHost: .codex)
                 self.updateForeground(in: &next)
                 self.publish(next)
             }
@@ -439,6 +627,7 @@ final class CodexWindowTracker {
 
         next.taskWindows = updateList(next.taskWindows)
         next.claudeTaskWindows = updateList(next.claudeTaskWindows)
+        next.antigravityTaskWindows = updateList(next.antigravityTaskWindows)
 
         var needsRescan = false
         if let id = trackedWindowID {
@@ -454,6 +643,14 @@ final class CodexWindowTracker {
                 next.claudeWindowFrame = tracked.frame
             } else {
                 next.claudeWindowFrame = nil
+                needsRescan = true
+            }
+        }
+        if let agID = trackedAntigravityWindowID {
+            if let tracked = next.antigravityTaskWindows.first(where: { $0.id == agID }) {
+                next.antigravityWindowFrame = tracked.frame
+            } else {
+                next.antigravityWindowFrame = nil
                 needsRescan = true
             }
         }

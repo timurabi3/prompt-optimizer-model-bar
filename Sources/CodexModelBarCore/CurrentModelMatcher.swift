@@ -64,6 +64,7 @@ public enum CurrentModelMatcher {
         case "high": return "High"
         case "medium": return "Medium"
         case "low": return "Low"
+        case "auto": return "Auto"
         default: return effort.capitalized
         }
     }

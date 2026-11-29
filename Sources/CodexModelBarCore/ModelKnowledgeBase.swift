@@ -76,13 +76,23 @@ public struct ModelProfile: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Maintained November 2026 model database covering Codex and Claude Desktop coding models.
+/// Maintained November 2026 model database covering Codex, Claude Desktop, and Antigravity IDE coding models.
 public enum ModelKnowledgeBase {
     public static let claudeDesktopModelOrder = [
         "claude-haiku-5-5",
         "claude-sonnet-5-5",
         "claude-opus-5-5",
         "claude-fable-5-2",
+    ]
+
+    public static let antigravityModelOrder = [
+        "ag-gemini-3.8-flash",
+        "ag-gemini-4-argon",
+        "ag-gemini-4-carbon",
+        "ag-gemini-4-neon",
+        "ag-orchestrator-neon",
+        "ag-claude-sonnet-5-5",
+        "ag-claude-opus-5-5",
     ]
 
     public static let builtInProfiles: [ModelProfile] = [
@@ -295,12 +305,12 @@ public enum ModelKnowledgeBase {
             bestFor: "Legacy compatibility only"
         ),
 
-        // MARK: - Anthropic Claude Models (Claude Desktop + bridged Codex)
+        // MARK: - Anthropic Claude Models (Claude Desktop ONLY — strictly isolated from Codex)
         ModelProfile(
             id: "claude-haiku-5-5",
             displayName: "Haiku 5.5",
             aliases: ["claude-haiku-5-5", "Claude Haiku 5.5", "Haiku 5.5", "haiku"],
-            hostApps: [.claudeDesktop, .codex],
+            hostApps: [.claudeDesktop],
             tier: .budget,
             legacy: false,
             supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
@@ -328,7 +338,7 @@ public enum ModelKnowledgeBase {
             id: "claude-sonnet-5-5",
             displayName: "Sonnet 5.5",
             aliases: ["claude-sonnet-5-5", "Claude Sonnet 5.5", "Sonnet 5.5", "sonnet"],
-            hostApps: [.claudeDesktop, .codex],
+            hostApps: [.claudeDesktop],
             tier: .workhorse,
             legacy: false,
             supportedEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
@@ -357,7 +367,7 @@ public enum ModelKnowledgeBase {
             id: "claude-opus-5-5",
             displayName: "Opus 5.5",
             aliases: ["claude-opus-5-5", "Claude Opus 5.5", "Opus 5.5", "opus"],
-            hostApps: [.claudeDesktop, .codex],
+            hostApps: [.claudeDesktop],
             tier: .flagship,
             legacy: false,
             supportedEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
@@ -384,7 +394,7 @@ public enum ModelKnowledgeBase {
             id: "claude-fable-5-2",
             displayName: "Fable 5.2",
             aliases: ["claude-fable-5-2", "Claude Fable 5.2", "Fable 5.2", "Fable 5.1", "fable"],
-            hostApps: [.claudeDesktop, .codex],
+            hostApps: [.claudeDesktop],
             tier: .specializedPeak,
             legacy: false,
             supportedEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
@@ -403,7 +413,334 @@ public enum ModelKnowledgeBase {
             ],
             bestFor: "Extreme algorithmic, formal verification, or toughest unsolved challenges only"
         ),
+
+        // Legacy Anthropic Claude models retained for session recognition (`legacy: true` keeps them off the toolbar by default).
+        ModelProfile(
+            id: "claude-opus-4-8",
+            displayName: "Opus 4.8",
+            aliases: ["claude-opus-4-8", "Claude Opus 4.8", "Opus 4.8"],
+            hostApps: [.claudeDesktop],
+            tier: .flagship,
+            legacy: true,
+            supportedEfforts: ["low", "medium", "high", "max"],
+            defaultEffort: "medium",
+            contextWindow: 1_000_000,
+            relativeUsageCost: 2.0,
+            referencePricing: "Legacy flagship (superseded by Opus 5.5)",
+            benchmarks: [:],
+            strengths: ["Previous-generation Anthropic flagship"],
+            weaknesses: ["Superseded by Opus 5.5 and Sonnet 5.5"],
+            bestFor: "Legacy session recognition only (prefer Opus 5.5 or Sonnet 5.5)"
+        ),
+        ModelProfile(
+            id: "claude-sonnet-4-6",
+            displayName: "Sonnet 4.6",
+            aliases: ["claude-sonnet-4-6", "Claude Sonnet 4.6", "Sonnet 4.6"],
+            hostApps: [.claudeDesktop],
+            tier: .workhorse,
+            legacy: true,
+            supportedEfforts: ["low", "medium", "high", "max"],
+            defaultEffort: "medium",
+            contextWindow: 1_000_000,
+            relativeUsageCost: 1.0,
+            referencePricing: "Legacy workhorse (superseded by Sonnet 5.5)",
+            benchmarks: [:],
+            strengths: ["Previous-generation Anthropic workhorse"],
+            weaknesses: ["Superseded by Sonnet 5.5"],
+            bestFor: "Legacy session recognition only (prefer Sonnet 5.5)"
+        ),
+        ModelProfile(
+            id: "claude-haiku-4-5",
+            displayName: "Haiku 4.5",
+            aliases: ["claude-haiku-4-5", "Claude Haiku 4.5", "Haiku 4.5"],
+            hostApps: [.claudeDesktop],
+            tier: .budget,
+            legacy: true,
+            supportedEfforts: ["low", "medium", "high"],
+            defaultEffort: "medium",
+            contextWindow: 200_000,
+            relativeUsageCost: 0.35,
+            referencePricing: "Legacy fast model (superseded by Haiku 5.5)",
+            benchmarks: [:],
+            strengths: ["Legacy fast Anthropic model"],
+            weaknesses: ["4x pricier and smaller context than Haiku 5.5"],
+            bestFor: "Legacy session recognition only (prefer Haiku 5.5)"
+        ),
+        ModelProfile(
+            id: "claude-mythos-5-2",
+            displayName: "Mythos 5.2",
+            aliases: ["claude-mythos-5-2", "Claude Mythos 5.2", "Mythos 5.2"],
+            hostApps: [.claudeDesktop],
+            tier: .specializedPeak,
+            legacy: true,
+            supportedEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
+            defaultEffort: "high",
+            contextWindow: 1_000_000,
+            relativeUsageCost: 3.5,
+            referencePricing: "Legacy specialized peak model (superseded by Fable 5.2)",
+            benchmarks: [:],
+            strengths: ["Previous-generation peak reasoning preview"],
+            weaknesses: ["Superseded by Fable 5.2"],
+            bestFor: "Legacy session recognition only (prefer Fable 5.2)"
+        ),
+
+        // MARK: - Antigravity IDE Models (Gemini 3.8/4, Orchestrators, Hosted Claude, GPT-OSS)
+        ModelProfile(
+            id: "ag-gemini-3.8-flash",
+            displayName: "Flash 3.8",
+            aliases: ["ag-gemini-3.8-flash", "Gemini 3.8 Flash", "gemini-3.8-flash", "Flash 3.8"],
+            hostApps: [.antigravityIDE],
+            tier: .budget,
+            legacy: false,
+            supportedEfforts: ["low", "medium", "high"],
+            defaultEffort: "medium",
+            contextWindow: 1_000_000,
+            relativeUsageCost: 0.15,
+            referencePricing: "0.15x baseline quota (ultra-low credit burn)",
+            benchmarks: [
+                "Positioning": "Lowest-latency Antigravity workhorse for small edits and lookups",
+                "Context": "1M tokens",
+            ],
+            strengths: [
+                "Lowest quota impact in Antigravity IDE with sub-second response times",
+                "1M context window handles straightforward edits, docs, scripts, and Q&A cleanly",
+            ],
+            weaknesses: [
+                "Trails Carbon and Neon on sprawling multi-file debugging or deep architecture",
+            ],
+            bestFor: "Trivial edits, single-file tweaks, scripts, fast Q&A while preserving 5-hour quota"
+        ),
+        ModelProfile(
+            id: "ag-gemini-4-argon",
+            displayName: "Argon",
+            aliases: ["ag-gemini-4-argon", "Gemini 4 Argon", "gemini-4-argon", "Argon"],
+            hostApps: [.antigravityIDE],
+            tier: .efficient,
+            legacy: false,
+            supportedEfforts: ["low", "medium", "high"],
+            defaultEffort: "medium",
+            contextWindow: 1_000_000,
+            relativeUsageCost: 0.40,
+            referencePricing: "0.40x baseline quota (efficient 4-series speed tier)",
+            benchmarks: [
+                "Positioning": "Efficient Gemini 4 coding model for localized tasks",
+                "Context": "1M tokens",
+            ],
+            strengths: [
+                "Significantly lower quota cost than Carbon or Neon",
+                "Fast reasoning on 1-3 file UI tweaks, bug fixes, and test updates",
+            ],
+            weaknesses: [
+                "Less suited for ambiguous cross-module architecture than Carbon or Neon",
+            ],
+            bestFor: "Straightforward bug fixes, UI adjustments, bounded 1-3 file changes"
+        ),
+        ModelProfile(
+            id: "ag-gemini-4-carbon",
+            displayName: "Carbon",
+            aliases: ["ag-gemini-4-carbon", "Gemini 4 Carbon", "gemini-4-carbon", "Carbon"],
+            hostApps: [.antigravityIDE],
+            tier: .workhorse,
+            legacy: false,
+            supportedEfforts: ["low", "medium", "high"],
+            defaultEffort: "medium",
+            contextWindow: 1_000_000,
+            relativeUsageCost: 0.85,
+            referencePricing: "0.85x baseline quota (everyday Gemini 4 workhorse)",
+            benchmarks: [
+                "Positioning": "Primary everyday Gemini 4 engineering model in Antigravity IDE",
+                "Context": "1M tokens",
+            ],
+            strengths: [
+                "Strong multi-file refactoring, API integration, and test engineering",
+                "Consumes noticeably less quota than Neon XHigh or Opus 5.5",
+            ],
+            weaknesses: [
+                "Escalate to Neon or Orchestrator (Neon) for deeply coupled architecture or hardest bugs",
+            ],
+            bestFor: "Everyday multi-file coding, debugging, refactoring, and integration work"
+        ),
+        ModelProfile(
+            id: "ag-gemini-4-neon",
+            displayName: "Neon",
+            aliases: ["ag-gemini-4-neon", "Gemini 4 Neon", "gemini-4-neon", "Neon"],
+            hostApps: [.antigravityIDE],
+            tier: .flagship,
+            legacy: false,
+            supportedEfforts: ["low", "medium", "high", "xhigh"],
+            defaultEffort: "high",
+            contextWindow: 1_000_000,
+            relativeUsageCost: 2.0,
+            referencePricing: "2.0x baseline quota (Gemini 4 flagship)",
+            benchmarks: [
+                "Positioning": "Flagship Google deep reasoning & agentic coding model",
+                "Context": "1M tokens",
+            ],
+            strengths: [
+                "Highest reliability on complex cross-system architecture, concurrency bugs, and security reviews",
+                "Supports Extra High reasoning depth for hardest problems",
+            ],
+            weaknesses: [
+                "Higher 5-hour quota burn and latency; overkill for routine single-file edits",
+            ],
+            bestFor: "Complex multi-module architecture, deep debugging, high-risk refactors, security audits"
+        ),
+        ModelProfile(
+            id: "ag-orchestrator-neon",
+            displayName: "Orchestrator",
+            aliases: ["ag-orchestrator-neon", "Orchestrator (Neon)", "Orchestrator Neon", "gemini-pro-orchestrator-neon", "Orchestrator"],
+            hostApps: [.antigravityIDE],
+            tier: .flagship,
+            legacy: false,
+            supportedEfforts: ["auto"],
+            defaultEffort: "auto",
+            contextWindow: 1_000_000,
+            relativeUsageCost: 1.2,
+            referencePricing: "1.2x baseline quota (Neon planning + efficient execution split)",
+            benchmarks: [
+                "Positioning": "Two-phase agent: plans architecture on Neon, delegates mechanical execution to cheaper models",
+            ],
+            strengths: [
+                "Combines flagship Neon planning quality with lower execution burn across multi-step workflows",
+            ],
+            weaknesses: [
+                "Fixed Auto effort; overkill for tiny 1-step edits where Flash or Argon finishes in one turn",
+            ],
+            bestFor: "Multi-step agentic plans spanning planning, implementation, verification, and docs"
+        ),
+        ModelProfile(
+            id: "ag-claude-sonnet-5-5",
+            displayName: "Sonnet 5.5",
+            aliases: ["ag-claude-sonnet-5-5", "Claude Sonnet 5.5", "claude-sonnet-5-5", "Sonnet 5.5"],
+            hostApps: [.antigravityIDE],
+            tier: .workhorse,
+            legacy: false,
+            supportedEfforts: ["low", "medium", "high"],
+            defaultEffort: "medium",
+            contextWindow: 1_000_000,
+            relativeUsageCost: 1.0,
+            referencePricing: "1.0x baseline (uses Antigravity Claude/GPT quota bucket)",
+            benchmarks: [
+                "Terminal-Bench 4.0": "70.6%",
+                "SWE-bench Pro": "81.3% - 87.6%",
+            ],
+            strengths: [
+                "Uses separate Claude/GPT quota pool in Antigravity IDE (preserves Gemini quota)",
+                "Fast, reliable everyday coding and multi-file edits",
+            ],
+            weaknesses: [
+                "Claude Opus 5.5 or Gemini 4 Neon remains stronger on sprawling architectural ambiguity",
+            ],
+            bestFor: "Everyday coding, debugging, and clean refactoring using the Claude quota bucket"
+        ),
+        ModelProfile(
+            id: "ag-claude-opus-5-5",
+            displayName: "Opus 5.5",
+            aliases: ["ag-claude-opus-5-5", "Claude Opus 5.5", "claude-opus-5-5", "Opus 5.5"],
+            hostApps: [.antigravityIDE],
+            tier: .flagship,
+            legacy: false,
+            supportedEfforts: ["low", "medium", "high"],
+            defaultEffort: "medium",
+            contextWindow: 1_000_000,
+            relativeUsageCost: 2.0,
+            referencePricing: "2.0x baseline (uses Antigravity Claude/GPT quota bucket)",
+            benchmarks: [
+                "SWE-bench Pro": "~87.4%+",
+                "Terminal-Bench 4.0": "66.4%",
+            ],
+            strengths: [
+                "Deepest Anthropic judgment inside Antigravity IDE without spending Gemini quota",
+                "Strong on subtle invariants, complex refactors, and security reviews",
+            ],
+            weaknesses: [
+                "2x Claude/GPT quota burn vs Sonnet 5.5",
+            ],
+            bestFor: "Complex architectural changes, security audits, subtle cross-module bugs"
+        ),
+
+        // Additional toggleable / selectable Antigravity IDE models (hidden from toolbar strip by default; toggle in menu)
+        ModelProfile(
+            id: "ag-gemini-4-hydrogen",
+            displayName: "Hydrogen",
+            aliases: ["ag-gemini-4-hydrogen", "Gemini 4 Hydrogen", "gemini-4-hydrogen", "Hydrogen"],
+            hostApps: [.antigravityIDE],
+            tier: .flagship,
+            legacy: true,
+            supportedEfforts: ["low", "medium", "high", "xhigh"],
+            defaultEffort: "medium",
+            contextWindow: 1_000_000,
+            relativeUsageCost: 1.6,
+            referencePricing: "1.6x baseline quota",
+            benchmarks: [:],
+            strengths: ["High-reasoning Gemini 4 variant supporting Extra High effort"],
+            weaknesses: ["Hidden from compact bar by default (toggleable via right-click Models menu)"],
+            bestFor: "Complex reasoning tasks when Hydrogen is preferred over Carbon/Neon"
+        ),
+        ModelProfile(
+            id: "ag-orchestrator-carbon",
+            displayName: "Orchestrator Carbon",
+            aliases: ["ag-orchestrator-carbon", "Orchestrator (Carbon)", "Orchestrator Carbon", "gemini-pro-orchestrator"],
+            hostApps: [.antigravityIDE],
+            tier: .workhorse,
+            legacy: true,
+            supportedEfforts: ["auto"],
+            defaultEffort: "auto",
+            contextWindow: 1_000_000,
+            relativeUsageCost: 0.75,
+            referencePricing: "0.75x baseline quota",
+            benchmarks: [:],
+            strengths: ["Plans on Carbon and executes cleanly across multi-step tasks"],
+            weaknesses: ["Lower ceiling than Orchestrator (Neon)"],
+            bestFor: "Moderate multi-step tasks"
+        ),
+        ModelProfile(
+            id: "ag-orchestrator-argon",
+            displayName: "Orchestrator Argon",
+            aliases: ["ag-orchestrator-argon", "Orchestrator (Argon)", "Orchestrator Argon", "gemini-pro-orchestrator-argon"],
+            hostApps: [.antigravityIDE],
+            tier: .efficient,
+            legacy: true,
+            supportedEfforts: ["auto"],
+            defaultEffort: "auto",
+            contextWindow: 1_000_000,
+            relativeUsageCost: 0.45,
+            referencePricing: "0.45x baseline quota",
+            benchmarks: [:],
+            strengths: ["Lightweight orchestrator for fast multi-step chores"],
+            weaknesses: ["Lower ceiling than Carbon/Neon orchestrators"],
+            bestFor: "Simple structured multi-step chores"
+        ),
+        ModelProfile(
+            id: "ag-gpt-oss-120b",
+            displayName: "GPT-OSS 120B",
+            aliases: ["ag-gpt-oss-120b", "GPT-OSS 120B (Medium)", "GPT-OSS 120B", "gpt-oss-120b-medium"],
+            hostApps: [.antigravityIDE],
+            tier: .workhorse,
+            legacy: true,
+            supportedEfforts: ["medium"],
+            defaultEffort: "medium",
+            contextWindow: 128_000,
+            relativeUsageCost: 0.8,
+            referencePricing: "0.8x baseline (Claude/GPT bucket)",
+            benchmarks: [:],
+            strengths: ["Open-weight 120B alternative in Antigravity IDE"],
+            weaknesses: ["Fixed Medium effort; trails Sonnet 5.5 and Carbon"],
+            bestFor: "Alternative coding tasks when testing open-weight behavior"
+        ),
     ]
+
+    public struct ModelDatabaseDocument: Codable, Equatable, Sendable {
+        public var schemaVersion: Int
+        public var profiles: [ModelProfile]
+
+        public init(schemaVersion: Int, profiles: [ModelProfile]) {
+            self.schemaVersion = schemaVersion
+            self.profiles = profiles
+        }
+    }
+
+    public static let currentSchemaVersion = 3
 
     public static var defaultOverrideURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -411,22 +748,54 @@ public enum ModelKnowledgeBase {
             .appendingPathComponent("model-database.json")
     }
 
-    /// Exports default database if missing so users can inspect or customize benchmark/usage overrides.
+    /// Exports or upgrades `model-database.json` to the current schema version while preserving any custom non-built-in profiles.
     public static func ensureDefaultDatabaseFile(at url: URL = defaultOverrideURL) {
-        guard !FileManager.default.fileExists(atPath: url.path) else { return }
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fm = FileManager.default
+        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        if fm.fileExists(atPath: url.path), let data = try? Data(contentsOf: url) {
+            let decodedDoc = try? JSONDecoder().decode(ModelDatabaseDocument.self, from: data)
+            if let doc = decodedDoc, doc.schemaVersion >= currentSchemaVersion {
+                return
+            }
+            let backupName = decodedDoc.map { "model-database.v\($0.schemaVersion).bak.json" } ?? "model-database.v1.bak.json"
+            let backupURL = url.deletingLastPathComponent().appendingPathComponent(backupName)
+            if !fm.fileExists(atPath: backupURL.path) {
+                try? data.write(to: backupURL, options: .atomic)
+            }
+            let legacyProfiles: [ModelProfile] = decodedDoc?.profiles
+                ?? (try? JSONDecoder().decode([ModelProfile].self, from: data))
+                ?? []
+            let builtInIDs = Set(builtInProfiles.map { $0.id.lowercased() })
+            let customExtras = legacyProfiles.filter { !builtInIDs.contains($0.id.lowercased()) }
+            let upgraded = ModelDatabaseDocument(schemaVersion: currentSchemaVersion, profiles: builtInProfiles + customExtras)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let encoded = try? encoder.encode(upgraded) {
+                try? encoded.write(to: url, options: .atomic)
+            }
+            return
+        }
+
+        let initial = ModelDatabaseDocument(schemaVersion: currentSchemaVersion, profiles: builtInProfiles)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(builtInProfiles) else { return }
+        guard let data = try? encoder.encode(initial) else { return }
         try? data.write(to: url, options: .atomic)
     }
 
     /// Loads built-in profiles merged with optional user-provided overrides at `overrideURL`.
     public static func loadProfiles(overrideURL: URL? = defaultOverrideURL) -> [ModelProfile] {
         var result = builtInProfiles
-        guard let overrideURL,
-              let data = try? Data(contentsOf: overrideURL),
-              let overrides = try? JSONDecoder().decode([ModelProfile].self, from: data) else {
+        guard let overrideURL, let data = try? Data(contentsOf: overrideURL) else {
+            return result
+        }
+        let overrides: [ModelProfile]
+        if let doc = try? JSONDecoder().decode(ModelDatabaseDocument.self, from: data) {
+            overrides = doc.profiles
+        } else if let rawArray = try? JSONDecoder().decode([ModelProfile].self, from: data) {
+            overrides = rawArray
+        } else {
             return result
         }
         for profile in overrides {
@@ -439,11 +808,24 @@ public enum ModelKnowledgeBase {
         return result
     }
 
-    /// Returns the built-in Claude Desktop `CodexModel` catalog in picker order.
+    /// Returns strictly Anthropic Claude Desktop `CodexModel` entries in picker order (never mixing Codex/OpenAI models).
     public static func claudeDesktopCatalogModels(overrideURL: URL? = defaultOverrideURL) -> [CodexModel] {
         let profiles = loadProfiles(overrideURL: overrideURL)
-            .filter { $0.hostApps.contains(.claudeDesktop) && !$0.legacy }
+            .filter { $0.hostApps.contains(.claudeDesktop) && $0.id.lowercased().hasPrefix("claude-") && !$0.legacy }
         let orderMap = Dictionary(uniqueKeysWithValues: claudeDesktopModelOrder.enumerated().map { ($1, $0) })
+        return profiles
+            .sorted { (orderMap[$0.id] ?? Int.max) < (orderMap[$1.id] ?? Int.max) }
+            .map { $0.asCodexModel() }
+    }
+
+    /// Returns the built-in Antigravity IDE `CodexModel` catalog in picker order.
+    public static func antigravityCatalogModels(
+        overrideURL: URL? = defaultOverrideURL,
+        includeHidden: Bool = false
+    ) -> [CodexModel] {
+        let profiles = loadProfiles(overrideURL: overrideURL)
+            .filter { $0.hostApps.contains(.antigravityIDE) && (includeHidden || !$0.legacy) }
+        let orderMap = Dictionary(uniqueKeysWithValues: antigravityModelOrder.enumerated().map { ($1, $0) })
         return profiles
             .sorted { (orderMap[$0.id] ?? Int.max) < (orderMap[$1.id] ?? Int.max) }
             .map { $0.asCodexModel() }
@@ -457,15 +839,16 @@ public enum ModelKnowledgeBase {
         overrideURL: URL? = defaultOverrideURL
     ) -> [ModelProfile] {
         let allProfiles = loadProfiles(overrideURL: overrideURL)
+        let hostProfiles = allProfiles.filter { $0.hostApps.contains(host) }
         let selectableLive = liveModels.filter { !$0.hidden && $0.id != "codex-auto-review" }
 
         if selectableLive.isEmpty {
-            return allProfiles.filter { $0.hostApps.contains(host) && !$0.legacy }
+            return hostProfiles.filter { !$0.legacy }
         }
 
         var merged: [ModelProfile] = []
         for live in selectableLive {
-            if let matched = matchProfile(for: live, in: allProfiles) {
+            if let matched = matchProfile(for: live, in: hostProfiles) ?? matchProfile(for: live, in: allProfiles) {
                 var enriched = matched
                 if !live.supportedEfforts.isEmpty {
                     enriched.supportedEfforts = live.supportedEfforts

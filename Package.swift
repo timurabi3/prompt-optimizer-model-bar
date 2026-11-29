@@ -22,7 +22,10 @@ let package = Package(
         .executableTarget(
             name: "CodexModelBar",
             dependencies: ["CodexModelBarCore", "CodexNativeControls", .product(name: "Sparkle", package: "Sparkle")],
-            linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
+            linkerSettings: [
+                .linkedLibrary("sqlite3"),
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),
+            ]
         ),
         .testTarget(
             name: "CodexModelBarCoreTests",
