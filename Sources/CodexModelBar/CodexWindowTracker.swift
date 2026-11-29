@@ -100,6 +100,9 @@ final class CodexWindowTracker {
 
     private var trackedWindowID: CGWindowID?
     private var trackedClaudeWindowID: CGWindowID?
+    private var lastKnownCodexPID: pid_t?
+    private var lastKnownClaudePID: pid_t?
+    private var lastClaudeScanDiagnostic = ""
     private var agentFlowPanelWindowIDs: [CGWindowID] = []
     private var fastTimer: Timer?
     private var slowTimer: Timer?
@@ -132,21 +135,50 @@ final class CodexWindowTracker {
 
     /// The running Codex app, if any.
     var codexApp: NSRunningApplication? {
-        if let app = NSRunningApplication.runningApplications(withBundleIdentifier: AppInfo.codexBundleID)
-            .first(where: { !$0.isTerminated }) { return app }
-        guard let pid = snapshot.codexPID, let previous = NSRunningApplication(processIdentifier: pid),
-              !previous.isTerminated, previous.bundleIdentifier == AppInfo.codexBundleID else { return nil }
-        Log.info("codex-discovery enumeration-miss retained-pid=\(pid)")
-        return previous // Bundle enumeration can miss a still-running app; revalidate the exact known PID instead of silently hiding its toolbar.
+        if let app = resolveRunningApp(bundleID: AppInfo.codexBundleID, cachedPID: lastKnownCodexPID) {
+            lastKnownCodexPID = app.processIdentifier
+            return app
+        }
+        if let pid = snapshot.codexPID,
+           let previous = NSRunningApplication(processIdentifier: pid),
+           !previous.isTerminated, previous.bundleIdentifier == AppInfo.codexBundleID {
+            lastKnownCodexPID = pid
+            return previous
+        }
+        return nil
     }
 
     /// The running Claude Desktop app, if any.
     var claudeApp: NSRunningApplication? {
-        if let app = NSRunningApplication.runningApplications(withBundleIdentifier: AppInfo.claudeBundleID)
-            .first(where: { !$0.isTerminated }) { return app }
-        guard let pid = snapshot.claudePID, let previous = NSRunningApplication(processIdentifier: pid),
-              !previous.isTerminated, previous.bundleIdentifier == AppInfo.claudeBundleID else { return nil }
-        return previous
+        if let app = resolveRunningApp(bundleID: AppInfo.claudeBundleID, cachedPID: lastKnownClaudePID) {
+            lastKnownClaudePID = app.processIdentifier
+            return app
+        }
+        if let pid = snapshot.claudePID,
+           let previous = NSRunningApplication(processIdentifier: pid),
+           !previous.isTerminated, previous.bundleIdentifier == AppInfo.claudeBundleID {
+            lastKnownClaudePID = pid
+            return previous
+        }
+        return nil
+    }
+
+    private func resolveRunningApp(bundleID: String, cachedPID: pid_t?) -> NSRunningApplication? {
+        if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .first(where: { !$0.isTerminated }) {
+            return app
+        }
+        if let app = NSWorkspace.shared.runningApplications
+            .first(where: { $0.bundleIdentifier == bundleID && !$0.isTerminated }) {
+            return app
+        }
+        if let pid = cachedPID,
+           let previous = NSRunningApplication(processIdentifier: pid),
+           !previous.isTerminated, previous.bundleIdentifier == bundleID {
+            Log.info("app-discovery enumeration-miss bundle=\(bundleID) retained-pid=\(pid)")
+            return previous
+        }
+        return nil
     }
 
     func runningApp(for host: TargetHostApp) -> NSRunningApplication? {
@@ -189,19 +221,34 @@ final class CodexWindowTracker {
 
             var claudeMainFrame: CGRect?
             var claudeCodeFrames: [CGRect] = []
+            var claudeAXErr: AXError = .success
+            var claudeAXWinCount = 0
+            var claudeStdWinCount = 0
+            var claudeScanReason = "no-pid"
             if let claudePID {
                 let axApp = AXUIElementCreateApplication(claudePID)
                 if needsMainWindow { AX.enableWebAccessibility(pid: claudePID) }
                 let mainWindow: AXUIElement? = AX.attribute(axApp, kAXMainWindowAttribute)
-                let allAXWindows: [AXUIElement] = AX.attribute(axApp, kAXWindowsAttribute) ?? []
+                var rawWins: AnyObject?
+                claudeAXErr = AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &rawWins)
+                let allAXWindows = (rawWins as? [AXUIElement]) ?? []
+                claudeAXWinCount = allAXWindows.count
                 let standardClaudeWindows = allAXWindows.filter {
                     AX.string($0, kAXSubroleAttribute) == kAXStandardWindowSubrole as String
                 }
+                claudeStdWinCount = standardClaudeWindows.count
+                var reasons: [String] = []
                 for win in standardClaudeWindows {
-                    if !needsMainWindow || ClaudeDesktopUI.isClaudeCodeWindow(win) {
+                    if !needsMainWindow {
                         if let f = Self.axFrame(win) { claudeCodeFrames.append(f) }
+                        reasons.append("untrusted")
+                    } else {
+                        let diag = ClaudeDesktopUI.claudeCodeCheckDiagnostic(win)
+                        reasons.append(diag.reason)
+                        if diag.isCode, let f = Self.axFrame(win) { claudeCodeFrames.append(f) }
                     }
                 }
+                claudeScanReason = reasons.isEmpty ? "no-std-wins" : reasons.joined(separator: ",")
                 if let mainWindow, let frame = Self.axFrame(mainWindow),
                    (!needsMainWindow || claudeCodeFrames.contains(where: { Self.sameFrame($0, frame) })) {
                     claudeMainFrame = frame
@@ -258,6 +305,14 @@ final class CodexWindowTracker {
                 } else {
                     chosenClaude = nil
                     claudeWindows = []
+                }
+                let claudeCGWins = claudePID.map { pid in
+                    infos.filter { ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }.count
+                } ?? 0
+                let claudeScanDiag = "claude-scan trusted=\(needsMainWindow) pid=\(claudePID.map(String.init) ?? "none") axErr=\(claudeAXErr.rawValue) axWins=\(claudeAXWinCount) stdWins=\(claudeStdWinCount) codeFrames=\(claudeCodeFrames.count) cgWins=\(claudeCGWins) chosen=\(chosenClaude.map { String($0.0) } ?? "none") reason=\(claudeScanReason)"
+                if self.lastClaudeScanDiagnostic != claudeScanDiag {
+                    self.lastClaudeScanDiagnostic = claudeScanDiag
+                    Log.info(claudeScanDiag)
                 }
                 if self.trackedClaudeWindowID != chosenClaude?.0 {
                     Log.info("window-anchor host=claude id=\(chosenClaude.map { String($0.0) } ?? "none")")

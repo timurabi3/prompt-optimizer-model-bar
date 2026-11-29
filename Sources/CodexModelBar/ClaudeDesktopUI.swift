@@ -14,10 +14,14 @@ enum ClaudeDesktopUI {
 
     /// True when `window` currently displays Claude Desktop's Claude Code interface (not plain Claude chat).
     static func isClaudeCodeWindow(_ window: AXUIElement) -> Bool {
+        claudeCodeCheckDiagnostic(window).isCode
+    }
+
+    /// Evaluates whether `window` is in Claude Code mode along with a zero-PII diagnostic reason.
+    static func claudeCodeCheckDiagnostic(_ window: AXUIElement) -> (isCode: Bool, reason: String) {
         var stack = [window]
         var visited = 0
-        var sawCodeRadio = false
-        var codeRadioSelected = false
+        var sawUnselectedCodeRadio = false
         var hasPromptComposer = false
         var hasModelButton = false
 
@@ -34,19 +38,22 @@ enum ClaudeDesktopUI {
                 continue
             }
 
+            if subrole == "AXLandmarkComplementary" {
+                if let sidebarResult = inspectSidebarChrome(node) {
+                    return sidebarResult
+                }
+                continue
+            }
+
             if role == kAXRadioButtonRole as String {
-                if title == "Code" {
-                    sawCodeRadio = true
-                    if let val: Int = AX.attribute(node, kAXValueAttribute) {
-                        codeRadioSelected = val == 1
-                    } else if let boolVal: Bool = AX.attribute(node, kAXValueAttribute) {
-                        codeRadioSelected = boolVal
+                let label = modeLabel(node)
+                if label == "Code" {
+                    if isRadioSelected(node) {
+                        return (true, "code-radio-selected")
                     }
-                    if !codeRadioSelected { return false }
-                } else if title == "Claude" {
-                    if let val: Int = AX.attribute(node, kAXValueAttribute), val == 1 {
-                        return false
-                    }
+                    sawUnselectedCodeRadio = true
+                } else if (label == "Claude" || label == "Chat" || label == "Cowork"), isRadioSelected(node) {
+                    return (false, "non-code-radio(\(label))")
                 }
             }
 
@@ -63,28 +70,69 @@ enum ClaudeDesktopUI {
                 }
             }
 
-            if sawCodeRadio && codeRadioSelected && hasModelButton {
-                return true
-            }
-
-            // Do not walk into collapsed sidebar lists unnecessarily if we're inside main pane.
-            if subrole == "AXLandmarkComplementary" {
-                // Still inspect top chrome for Claude/Code mode radio buttons (shallow pass).
-                let sidebarChildren = AX.children(node)
-                for child in sidebarChildren.prefix(8).reversed() {
-                    stack.append(child)
-                }
-                continue
+            if hasPromptComposer && hasModelButton && !sawUnselectedCodeRadio {
+                return (true, "composer+model")
             }
 
             stack.append(contentsOf: AX.children(node).reversed())
         }
 
-        if sawCodeRadio {
-            return codeRadioSelected && (hasPromptComposer || hasModelButton)
+        if sawUnselectedCodeRadio {
+            return (false, "code-radio-unselected(visited=\(visited))")
         }
-        // When sidebar is hidden, presence of Claude Code's "Type / for commands" Prompt composer + Model button identifies Claude Code.
-        return hasPromptComposer && hasModelButton
+        if hasPromptComposer && hasModelButton {
+            return (true, "composer+model")
+        }
+        return (false, "not-claude-code(visited=\(visited),prompt=\(hasPromptComposer),model=\(hasModelButton))")
+    }
+
+    private static func inspectSidebarChrome(_ sidebarRoot: AXUIElement) -> (isCode: Bool, reason: String)? {
+        var stack = [sidebarRoot]
+        var visited = 0
+        var sawUnselectedCodeRadio = false
+
+        while let node = stack.popLast() {
+            visited += 1
+            if visited > 120 { break }
+
+            let role = AX.role(node)
+            if role == kAXListRole as String || role == kAXTableRole as String || role == kAXOutlineRole as String {
+                continue
+            }
+            if role == kAXRadioButtonRole as String {
+                let label = modeLabel(node)
+                if label == "Code" {
+                    if isRadioSelected(node) {
+                        return (true, "code-radio-selected")
+                    }
+                    sawUnselectedCodeRadio = true
+                } else if (label == "Claude" || label == "Chat" || label == "Cowork"), isRadioSelected(node) {
+                    return (false, "non-code-radio(\(label))")
+                }
+            }
+            stack.append(contentsOf: AX.children(node).reversed())
+        }
+
+        return sawUnselectedCodeRadio ? (false, "code-radio-unselected") : nil
+    }
+
+    private static func modeLabel(_ node: AXUIElement) -> String {
+        let title = AX.title(node).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty { return title }
+        return AX.string(node, kAXDescriptionAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func isRadioSelected(_ node: AXUIElement) -> Bool {
+        if let num: NSNumber = AX.attribute(node, kAXValueAttribute) {
+            return num.intValue == 1
+        }
+        if let intVal: Int = AX.attribute(node, kAXValueAttribute) {
+            return intVal == 1
+        }
+        if let boolVal: Bool = AX.attribute(node, kAXValueAttribute) {
+            return boolVal
+        }
+        return false
     }
 
     /// Locates the active Claude Code prompt composer, model selector button, usage pill, and session title.
