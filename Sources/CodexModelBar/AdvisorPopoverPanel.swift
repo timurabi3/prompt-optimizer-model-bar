@@ -1,0 +1,723 @@
+import AppKit
+import CodexModelBarCore
+
+/// Non-activating or review-capable floating popover panel anchored beside the toolbar.
+final class AdvisorPopoverPanel: NSPanel {
+    private let allowsKeyFocus: Bool
+    var onClose: (() -> Void)?
+
+    init(allowsKeyFocus: Bool) {
+        self.allowsKeyFocus = allowsKeyFocus
+        super.init(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 240),
+            styleMask: allowsKeyFocus ? [.borderless, .resizable] : [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: true
+        )
+        isFloatingPanel = true
+        level = .floating + 1
+        backgroundColor = .clear
+        isOpaque = false
+        hasShadow = true
+        hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = true
+        isMovableByWindowBackground = true
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        animationBehavior = .utilityWindow
+    }
+
+    override var canBecomeKey: Bool { allowsKeyFocus }
+    override var canBecomeMain: Bool { false }
+
+    override func cancelOperation(_ sender: Any?) {
+        onClose?()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { // Escape
+            onClose?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    func showAnchored(to anchorView: NSView?, preferredSize: CGSize) {
+        let visibleFrame = anchorView?.window?.screen?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        let anchorRect: CGRect
+        if let anchorView, let win = anchorView.window {
+            let inWindow = anchorView.convert(anchorView.bounds, to: nil)
+            anchorRect = win.convertToScreen(inWindow)
+        } else {
+            anchorRect = CGRect(x: visibleFrame.midX, y: visibleFrame.midY, width: 1, height: 1)
+        }
+
+        let width = min(preferredSize.width, visibleFrame.width - 16)
+        let height = min(preferredSize.height, visibleFrame.height - 16)
+        var x = anchorRect.midX - width / 2
+        x = min(max(x, visibleFrame.minX + 8), visibleFrame.maxX - width - 8)
+
+        let aboveY = anchorRect.maxY + 8
+        let belowY = anchorRect.minY - height - 8
+        let y: CGFloat
+        if belowY >= visibleFrame.minY + 8 {
+            y = belowY
+        } else if aboveY + height <= visibleFrame.maxY - 8 {
+            y = aboveY
+        } else {
+            y = min(max(visibleFrame.midY - height / 2, visibleFrame.minY + 8), visibleFrame.maxY - height - 8)
+        }
+
+        setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
+        if allowsKeyFocus {
+            NSApp.activate(ignoringOtherApps: true)
+            makeKeyAndOrderFront(nil)
+        } else {
+            orderFrontRegardless()
+        }
+    }
+}
+
+/// Coordinates the Model Recommendation and Prompt Optimization popovers.
+final class AdvisorPopoverCoordinator {
+    enum Mode {
+        case recommendation
+        case optimization
+    }
+
+    private(set) var activeMode: Mode?
+    private var panel: AdvisorPopoverPanel?
+    private var currentRecommendation: ModelRecommendation?
+    private var currentOptimization: PromptOptimizationResult?
+    private var currentSnapshot: PromptSnapshot?
+    private var hasReplacedCurrentDraft = false
+
+    // Shared UI callbacks wired by AppController
+    var onCancelRequest: (() -> Void)?
+    var onRetryRequest: ((Mode) -> Void)?
+    var onApplyRecommendation: ((ModelRecommendation, TargetHostApp) -> Void)?
+    var onReplaceDraft: ((String, PromptSnapshot, _ force: Bool, _ completion: @escaping (DesktopPromptBridge.DraftReplaceResult) -> Void) -> Void)?
+    var onOpenSettings: (() -> Void)?
+
+    // Active panel control references for state updates
+    private weak var statusSpinner: NSProgressIndicator?
+    private weak var statusLabel: NSTextField?
+    private weak var applyButton: NSButton?
+    private weak var replaceButton: NSButton?
+    private weak var restoreButton: NSButton?
+    private weak var copyButton: NSButton?
+    private weak var warningLabel: NSTextField?
+    private weak var editorTextView: NSTextView?
+
+    var isVisible: Bool { panel?.isVisible == true }
+
+    func close() {
+        onCancelRequest?()
+        panel?.orderOut(nil)
+        panel = nil
+        activeMode = nil
+    }
+
+    func hideWithoutCancelling() {
+        panel?.orderOut(nil)
+    }
+
+    // MARK: - Recommendation Popover
+
+    func showRecommendationLoading(anchor: NSView?, host: TargetHostApp, modelName: String) {
+        presentPanel(mode: .recommendation, allowsKeyFocus: false, anchor: anchor, size: CGSize(width: 410, height: 150)) { root in
+            let header = makeHeader(
+                title: "AI Model Recommendation",
+                symbolName: "sparkles",
+                hostLabel: host.shortLabel
+            )
+            let spinner = NSProgressIndicator()
+            spinner.style = .spinning
+            spinner.controlSize = .small
+            spinner.startAnimation(nil)
+            self.statusSpinner = spinner
+
+            let label = makeLabel("Analyzing unsent prompt with \(modelName)…", size: 12, color: .labelColor)
+            self.statusLabel = label
+
+            let row = NSStackView(views: [spinner, label])
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.spacing = 8
+
+            let cancelBtn = makeButton(title: "Cancel", style: .secondary) { [weak self] in
+                self?.close()
+            }
+            let footer = NSStackView(views: [NSView(), cancelBtn])
+            footer.orientation = .horizontal
+
+            let stack = NSStackView(views: [header, row, footer])
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 12
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+                stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+                stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
+                header.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                footer.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            ])
+        }
+    }
+
+    func showRecommendationResult(
+        _ rec: ModelRecommendation,
+        snapshot: PromptSnapshot,
+        anchor: NSView?
+    ) {
+        currentRecommendation = rec
+        currentSnapshot = snapshot
+
+        let alreadySelected = snapshot.currentModelID == rec.recommendedModelID
+            && (snapshot.currentEffort == nil || snapshot.currentEffort == rec.reasoningEffort)
+
+        presentPanel(mode: .recommendation, allowsKeyFocus: false, anchor: anchor, size: CGSize(width: 430, height: 315)) { root in
+            let header = makeHeader(
+                title: "AI Model Recommendation",
+                symbolName: "sparkles",
+                hostLabel: snapshot.host.shortLabel
+            )
+
+            let grid = NSStackView()
+            grid.orientation = .vertical
+            grid.alignment = .leading
+            grid.spacing = 7
+
+            let effortLabel = CurrentModelMatcher.label(forEffort: rec.reasoningEffort)
+            grid.addArrangedSubview(makeKeyValueRow(
+                key: "Recommended model:",
+                value: rec.recommendedModelName,
+                badgeColor: .controlAccentColor
+            ))
+            grid.addArrangedSubview(makeKeyValueRow(
+                key: "Reasoning effort:",
+                value: effortLabel,
+                badgeColor: .systemIndigo
+            ))
+            grid.addArrangedSubview(makeComplexityRow(score: rec.complexityScore))
+            grid.addArrangedSubview(makeKeyValueRow(
+                key: "Confidence:",
+                value: rec.confidence.rawValue,
+                badgeColor: confidenceColor(rec.confidence)
+            ))
+
+            let explanationLabel = makeLabel(rec.explanation, size: 12, color: .labelColor, wraps: true)
+            explanationLabel.isSelectable = true
+            explanationLabel.maximumNumberOfLines = 6
+
+            var subNotes: [String] = []
+            if let current = snapshot.currentModelDisplayName ?? snapshot.currentModelID {
+                let eff = snapshot.currentEffort.map { " \(CurrentModelMatcher.label(forEffort: $0))" } ?? ""
+                subNotes.append("Current: \(current)\(eff)")
+            }
+            if let impact = rec.usageImpact, !impact.isEmpty {
+                subNotes.append(impact)
+            }
+            let metaText = subNotes.joined(separator: " · ")
+
+            let footerMeta = makeLabel(
+                "\(rec.evaluatedByModel) · \(String(format: "%.1fs", rec.latencySeconds))",
+                size: 10.5,
+                color: .tertiaryLabelColor
+            )
+
+            let applyTitle = alreadySelected ? "Already Selected" : "Apply Recommendation"
+            let applyBtn = makeButton(title: applyTitle, style: .primary) { [weak self] in
+                guard let self, let rec = self.currentRecommendation else { return }
+                self.applyButton?.isEnabled = false
+                self.applyButton?.title = "Applying…"
+                self.onApplyRecommendation?(rec, snapshot.host)
+            }
+            applyBtn.isEnabled = !alreadySelected
+            self.applyButton = applyBtn
+
+            let retryBtn = makeButton(title: "Retry", style: .secondary) { [weak self] in
+                self?.onRetryRequest?(.recommendation)
+            }
+            let closeBtn = makeButton(title: "Close", style: .secondary) { [weak self] in
+                self?.close()
+            }
+
+            let actions = NSStackView(views: [applyBtn, NSView(), retryBtn, closeBtn])
+            actions.orientation = .horizontal
+            actions.spacing = 8
+
+            var stackViews: [NSView] = [header, grid, explanationLabel]
+            if !metaText.isEmpty {
+                let noteLabel = makeLabel(metaText, size: 11, color: .secondaryLabelColor, wraps: true)
+                stackViews.append(noteLabel)
+            }
+            stackViews.append(footerMeta)
+            stackViews.append(actions)
+
+            let stack = NSStackView(views: stackViews)
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 10
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+                stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+                stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
+                header.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                explanationLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                actions.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            ])
+        }
+    }
+
+    func markRecommendationApplied(success: Bool, message: String? = nil) {
+        guard activeMode == .recommendation else { return }
+        if success {
+            applyButton?.title = "Applied ✓"
+            applyButton?.isEnabled = false
+            if let message {
+                statusLabel?.stringValue = message
+            }
+        } else {
+            applyButton?.title = "Apply Recommendation"
+            applyButton?.isEnabled = true
+            if let message {
+                statusLabel?.stringValue = message
+            }
+        }
+    }
+
+    // MARK: - Optimization Popover
+
+    func showOptimizationLoading(anchor: NSView?, host: TargetHostApp, modelName: String) {
+        presentPanel(mode: .optimization, allowsKeyFocus: false, anchor: anchor, size: CGSize(width: 430, height: 150)) { root in
+            let header = makeHeader(
+                title: "AI Prompt Optimizer",
+                symbolName: "wand.and.stars",
+                hostLabel: host.shortLabel
+            )
+            let spinner = NSProgressIndicator()
+            spinner.style = .spinning
+            spinner.controlSize = .small
+            spinner.startAnimation(nil)
+
+            let label = makeLabel("Optimizing prompt with \(modelName)…", size: 12, color: .labelColor)
+
+            let row = NSStackView(views: [spinner, label])
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.spacing = 8
+
+            let cancelBtn = makeButton(title: "Cancel", style: .secondary) { [weak self] in
+                self?.close()
+            }
+            let footer = NSStackView(views: [NSView(), cancelBtn])
+            footer.orientation = .horizontal
+
+            let stack = NSStackView(views: [header, row, footer])
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 12
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+                stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+                stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
+                header.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                footer.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            ])
+        }
+    }
+
+    func showOptimizationResult(
+        _ result: PromptOptimizationResult,
+        snapshot: PromptSnapshot,
+        anchor: NSView?
+    ) {
+        currentOptimization = result
+        currentSnapshot = snapshot
+        hasReplacedCurrentDraft = false
+
+        presentPanel(mode: .optimization, allowsKeyFocus: true, anchor: anchor, size: CGSize(width: 560, height: 420)) { root in
+            let header = makeHeader(
+                title: "Optimized Prompt",
+                symbolName: "wand.and.stars",
+                hostLabel: snapshot.host.shortLabel
+            )
+
+            let scrollView = NSScrollView()
+            scrollView.hasVerticalScroller = true
+            scrollView.borderType = .bezelBorder
+            scrollView.drawsBackground = true
+            scrollView.backgroundColor = NSColor.textBackgroundColor.withAlphaComponent(0.7)
+            scrollView.translatesAutoresizingMaskIntoConstraints = false
+
+            let textView = NSTextView()
+            textView.isEditable = true
+            textView.isSelectable = true
+            textView.isRichText = false
+            textView.font = .systemFont(ofSize: 12.5)
+            textView.textColor = .labelColor
+            textView.textContainerInset = NSSize(width: 8, height: 8)
+            textView.string = result.optimizedPrompt
+            textView.autoresizingMask = [.width]
+            scrollView.documentView = textView
+            self.editorTextView = textView
+
+            let warning = makeLabel("", size: 11, color: .systemOrange, wraps: true)
+            warning.isHidden = true
+            self.warningLabel = warning
+
+            let changesText = result.changesSummary.isEmpty
+                ? "Refined clarity, structure, and token efficiency while preserving intent."
+                : result.changesSummary.prefix(3).map { "• \($0)" }.joined(separator: "\n")
+            let changesLabel = makeLabel(changesText, size: 11, color: .secondaryLabelColor, wraps: true)
+            changesLabel.maximumNumberOfLines = 4
+
+            let deltaInfo = "Draft: \(result.originalPrompt.count) → \(result.optimizedPrompt.count) chars · \(result.optimizedByModel) · \(String(format: "%.1fs", result.latencySeconds))"
+            let metaLabel = makeLabel(deltaInfo, size: 10.5, color: .tertiaryLabelColor)
+
+            let replaceBtn = makeButton(title: "Replace Draft", style: .primary) { [weak self] in
+                self?.triggerReplaceDraft(force: false)
+            }
+            self.replaceButton = replaceBtn
+
+            let restoreBtn = makeButton(title: "Restore Original", style: .secondary) { [weak self] in
+                guard let self, let snap = self.currentSnapshot else { return }
+                self.restoreButton?.isEnabled = false
+                self.onReplaceDraft?(snap.promptText, snap, true) { outcome in
+                    switch outcome {
+                    case .replaced:
+                        self.hasReplacedCurrentDraft = false
+                        self.replaceButton?.title = "Replace Draft"
+                        self.replaceButton?.isEnabled = true
+                        self.restoreButton?.isHidden = true
+                        self.warningLabel?.isHidden = true
+                    case .failed(let msg), .draftChanged(let msg):
+                        self.restoreButton?.isEnabled = true
+                        self.warningLabel?.stringValue = msg
+                        self.warningLabel?.isHidden = false
+                    case .cancelledForTyping:
+                        self.restoreButton?.isEnabled = true
+                    }
+                }
+            }
+            restoreBtn.isHidden = true
+            self.restoreButton = restoreBtn
+
+            let copyBtn = makeButton(title: "Copy", style: .secondary) { [weak self] in
+                guard let text = self?.editorTextView?.string ?? self?.currentOptimization?.optimizedPrompt else { return }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+                self?.copyButton?.title = "Copied ✓"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    self?.copyButton?.title = "Copy"
+                }
+            }
+            self.copyButton = copyBtn
+
+            let retryBtn = makeButton(title: "Re-optimize", style: .secondary) { [weak self] in
+                self?.onRetryRequest?(.optimization)
+            }
+            let closeBtn = makeButton(title: "Close", style: .secondary) { [weak self] in
+                self?.close()
+            }
+
+            let actions = NSStackView(views: [replaceBtn, restoreBtn, copyBtn, NSView(), retryBtn, closeBtn])
+            actions.orientation = .horizontal
+            actions.spacing = 8
+
+            let stack = NSStackView(views: [header, scrollView, warning, changesLabel, metaLabel, actions])
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 8
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+                stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+                stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
+                header.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                scrollView.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 200),
+                changesLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                warning.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                actions.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            ])
+        }
+    }
+
+    private func triggerReplaceDraft(force: Bool) {
+        guard let snap = currentSnapshot else { return }
+        let editedText = editorTextView?.string ?? currentOptimization?.optimizedPrompt ?? ""
+        guard !editedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        replaceButton?.isEnabled = false
+        replaceButton?.title = "Replacing…"
+        warningLabel?.isHidden = true
+
+        let forceReplace = force || (replaceButton?.tag == 1)
+        onReplaceDraft?(editedText, snap, forceReplace) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .replaced:
+                self.hasReplacedCurrentDraft = true
+                self.replaceButton?.tag = 0
+                self.replaceButton?.title = "Draft Replaced ✓"
+                self.replaceButton?.isEnabled = false
+                self.restoreButton?.isHidden = false
+                self.restoreButton?.isEnabled = true
+                self.warningLabel?.isHidden = true
+            case .draftChanged:
+                self.replaceButton?.tag = 1
+                self.replaceButton?.title = "Overwrite Draft"
+                self.replaceButton?.isEnabled = true
+                self.warningLabel?.stringValue = "The prompt in the composer was modified since optimization started. Click 'Overwrite Draft' to replace anyway."
+                self.warningLabel?.isHidden = false
+            case .cancelledForTyping:
+                self.replaceButton?.title = "Replace Draft"
+                self.replaceButton?.isEnabled = true
+                self.warningLabel?.stringValue = "Replacement paused while typing was active. Click Replace Draft when ready."
+                self.warningLabel?.isHidden = false
+            case .failed(let msg):
+                self.replaceButton?.title = "Replace Draft"
+                self.replaceButton?.isEnabled = true
+                self.warningLabel?.stringValue = msg
+                self.warningLabel?.isHidden = false
+            }
+        }
+    }
+
+    // MARK: - Error / Empty Notice Popover
+
+    func showMessage(
+        mode: Mode,
+        title: String,
+        message: String,
+        host: TargetHostApp,
+        anchor: NSView?,
+        allowRetry: Bool
+    ) {
+        presentPanel(mode: mode, allowsKeyFocus: false, anchor: anchor, size: CGSize(width: 390, height: 170)) { root in
+            let header = makeHeader(
+                title: title,
+                symbolName: mode == .recommendation ? "sparkles" : "wand.and.stars",
+                hostLabel: host.shortLabel
+            )
+            let msgLabel = makeLabel(message, size: 12, color: .labelColor, wraps: true)
+            msgLabel.isSelectable = true
+
+            var buttons: [NSView] = []
+            if allowRetry {
+                buttons.append(makeButton(title: "Retry", style: .primary) { [weak self] in
+                    self?.onRetryRequest?(mode)
+                })
+            }
+            buttons.append(makeButton(title: "Settings…", style: .secondary) { [weak self] in
+                self?.close()
+                self?.onOpenSettings?()
+            })
+            buttons.append(NSView())
+            buttons.append(makeButton(title: "Close", style: .secondary) { [weak self] in
+                self?.close()
+            })
+            let actions = NSStackView(views: buttons)
+            actions.orientation = .horizontal
+            actions.spacing = 8
+
+            let stack = NSStackView(views: [header, msgLabel, actions])
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 12
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+                stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+                stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
+                header.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                msgLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                actions.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            ])
+        }
+    }
+
+    // MARK: - Presentation & UI Helpers
+
+    private func presentPanel(
+        mode: Mode,
+        allowsKeyFocus: Bool,
+        anchor: NSView?,
+        size: CGSize,
+        build: (NSView) -> Void
+    ) {
+        panel?.orderOut(nil)
+        activeMode = mode
+
+        let newPanel = AdvisorPopoverPanel(allowsKeyFocus: allowsKeyFocus)
+        newPanel.onClose = { [weak self] in self?.close() }
+
+        let container = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+        container.material = .popover
+        container.blendingMode = .behindWindow
+        container.state = .active
+        container.wantsLayer = true
+        container.layer?.cornerRadius = 11
+        container.layer?.masksToBounds = true
+        container.layer?.borderWidth = 0.5
+        container.layer?.borderColor = NSColor.separatorColor.cgColor
+
+        build(container)
+        newPanel.contentView = container
+        newPanel.showAnchored(to: anchor, preferredSize: size)
+        panel = newPanel
+    }
+
+    private func makeHeader(title: String, symbolName: String, hostLabel: String) -> NSView {
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
+        icon.contentTintColor = .controlAccentColor
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 15),
+            icon.heightAnchor.constraint(equalToConstant: 15),
+        ])
+
+        let titleField = NSTextField(labelWithString: title)
+        titleField.font = .systemFont(ofSize: 13, weight: .semibold)
+
+        let hostPill = makePill(hostLabel, background: NSColor.labelColor.withAlphaComponent(0.08), textColor: .secondaryLabelColor)
+
+        let gearBtn = NSButton()
+        gearBtn.isBordered = false
+        gearBtn.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Advisor Settings")
+        gearBtn.toolTip = "Gemini Advisor Settings…"
+        let gearAction = ActionClosure { [weak self] in
+            self?.close()
+            self?.onOpenSettings?()
+        }
+        gearBtn.target = gearAction
+        gearBtn.action = #selector(ActionClosure.invoke)
+        objc_setAssociatedObject(gearBtn, &ActionClosure.assocKey, gearAction, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+
+        let closeBtn = NSButton()
+        closeBtn.isBordered = false
+        closeBtn.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close")
+        closeBtn.toolTip = "Close (Esc)"
+        let closeAction = ActionClosure { [weak self] in
+            self?.close()
+        }
+        closeBtn.target = closeAction
+        closeBtn.action = #selector(ActionClosure.invoke)
+        objc_setAssociatedObject(closeBtn, &ActionClosure.assocKey, closeAction, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+
+        let bar = NSStackView(views: [icon, titleField, hostPill, NSView(), gearBtn, closeBtn])
+        bar.orientation = .horizontal
+        bar.alignment = .centerY
+        bar.spacing = 6
+        return bar
+    }
+
+    private func makeKeyValueRow(key: String, value: String, badgeColor: NSColor) -> NSView {
+        let keyField = makeLabel(key, size: 12, color: .secondaryLabelColor)
+        keyField.font = .systemFont(ofSize: 12, weight: .medium)
+        let pill = makePill(value, background: badgeColor.withAlphaComponent(0.16), textColor: badgeColor)
+        let row = NSStackView(views: [keyField, pill, NSView()])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        return row
+    }
+
+    private func makeComplexityRow(score: Int) -> NSView {
+        let keyField = makeLabel("Complexity:", size: 12, color: .secondaryLabelColor)
+        keyField.font = .systemFont(ofSize: 12, weight: .medium)
+        let scoreField = NSTextField(labelWithString: "\(score)/10")
+        scoreField.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        let level = NSLevelIndicator(frame: NSRect(x: 0, y: 0, width: 90, height: 12))
+        level.levelIndicatorStyle = .discreteCapacity
+        level.minValue = 0
+        level.maxValue = 10
+        level.warningValue = 7
+        level.criticalValue = 9
+        level.integerValue = score
+        level.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([level.widthAnchor.constraint(equalToConstant: 90)])
+
+        let row = NSStackView(views: [keyField, scoreField, level, NSView()])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        return row
+    }
+
+    private func makePill(_ text: String, background: NSColor, textColor: NSColor) -> NSView {
+        let field = NSTextField(labelWithString: text)
+        field.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        field.textColor = textColor
+        field.translatesAutoresizingMaskIntoConstraints = false
+
+        let pill = NSView()
+        pill.wantsLayer = true
+        pill.layer?.backgroundColor = background.cgColor
+        pill.layer?.cornerRadius = 5
+        pill.addSubview(field)
+        NSLayoutConstraint.activate([
+            field.topAnchor.constraint(equalTo: pill.topAnchor, constant: 2),
+            field.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -2),
+            field.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 7),
+            field.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -7),
+        ])
+        return pill
+    }
+
+    private func confidenceColor(_ confidence: RecommendationConfidence) -> NSColor {
+        switch confidence {
+        case .high: return .systemGreen
+        case .medium: return .systemOrange
+        case .low: return .systemRed
+        }
+    }
+
+    private func makeLabel(_ text: String, size: CGFloat, color: NSColor, wraps: Bool = false) -> NSTextField {
+        let field = wraps ? NSTextField(wrappingLabelWithString: text) : NSTextField(labelWithString: text)
+        field.font = .systemFont(ofSize: size)
+        field.textColor = color
+        return field
+    }
+
+    private enum ButtonStyle { case primary, secondary }
+
+    private func makeButton(title: String, style: ButtonStyle, action: @escaping () -> Void) -> NSButton {
+        let btn = NSButton(title: title, target: nil, action: nil)
+        btn.bezelStyle = .rounded
+        btn.controlSize = .regular
+        if style == .primary {
+            btn.keyEquivalent = ""
+            btn.bezelColor = .controlAccentColor
+        }
+        let wrapper = ActionClosure(action)
+        btn.target = wrapper
+        btn.action = #selector(ActionClosure.invoke)
+        objc_setAssociatedObject(btn, &ActionClosure.assocKey, wrapper, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return btn
+    }
+}
+
+private final class ActionClosure: NSObject {
+    static var assocKey: UInt8 = 0
+    private let handler: () -> Void
+    init(_ handler: @escaping () -> Void) { self.handler = handler }
+    @objc func invoke() { handler() }
+}

@@ -626,6 +626,19 @@ enum Keyboard {
         return true
     }
 
+    /// Presses `key` unless the user interacted after `started`.
+    /// Avoids false cancellations when the user clicks an action button immediately after typing inside our own popover.
+    static func pressUnlessInteracted(_ key: CGKeyCode, flags: CGEventFlags = [], pid: pid_t, since started: TimeInterval) -> Bool {
+        guard !userInteracted(since: started) else { return false }
+        let source = CGEventSource(stateID: .privateState)
+        for keyDown in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: keyDown) else { continue }
+            event.flags = flags
+            event.postToPid(pid)
+        }
+        return true
+    }
+
     /// Types one character (as Unicode, independent of keyboard layout) unless the user
     /// is typing. Returns false when it held back.
     static func typeUnlessTyping(_ character: Character, pid: pid_t) -> Bool {

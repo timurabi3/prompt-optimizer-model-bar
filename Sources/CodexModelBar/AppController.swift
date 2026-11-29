@@ -1,6 +1,7 @@
 import AppKit
 import ServiceManagement
 import CodexModelBarCore
+import CodexNativeControls
 
 /// Wires everything together:
 ///  - `CodexWindowTracker` tells us where each Codex window is and whether Codex is in front,
@@ -21,8 +22,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private let catalog = ModelCatalogService()
     private let watcher = CurrentModelWatcher()
     private let switcher = ModelSwitcher()
+    private let claudeSwitcher = ClaudeDesktopModelSwitcher()
     private let reasoningSwitcher = ReasoningSwitcher()
     private let speedSwitcher = SpeedSwitcher()
+    private let advisorService = AdvisorService()
+    private let advisorPopover = AdvisorPopoverCoordinator()
+    private lazy var settingsWindow = AdvisorSettingsWindowController()
     private lazy var voiceSpeedCommand = VoiceSpeedCommand { [weak self] request, reply in
         guard let self else { reply(VoiceSpeedReceipt(request, reason: "bar-unavailable")); return }
         self.selectVoiceSpeed(request, reply: reply)
@@ -33,6 +38,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     /// Every model Codex offers (before the user's show/hide choices).
     private var allModels: [CodexModel] = []
+    private var claudeModels: [CodexModel] = ModelKnowledgeBase.claudeDesktopCatalogModels()
+    private var inFlightAdvisorToken: GeminiRequestToken?
+    private weak var activeAdvisorAnchor: NSView?
+    private var activeAdvisorHost: TargetHostApp = .codex
+    private var activeAdvisorWindowID: CGWindowID?
     private var refreshTimer: Timer?
     private var cacheWatchTimer: Timer?
     private var lastCodexCacheModification: Date?
@@ -46,13 +56,31 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         return allModels.filter { !$0.hidden && !hidden.contains($0.id) }
     }
 
+    private func modelsForHost(_ host: TargetHostApp) -> [CodexModel] {
+        switch host {
+        case .codex: return allModels
+        case .claudeDesktop: return claudeModels
+        }
+    }
+
+    private func visibleModelsForHost(_ host: TargetHostApp) -> [CodexModel] {
+        switch host {
+        case .codex: return visibleModels
+        case .claudeDesktop:
+            let hidden = Preferences.hiddenModelIDs
+            return claudeModels.filter { !$0.hidden && !hidden.contains($0.id) }
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.info("startup version=\(AppInfo.version) build=\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") ?? "dev") pid=\(ProcessInfo.processInfo.processIdentifier)")
         Log.resourcesIfNeeded()
+        ModelKnowledgeBase.ensureDefaultDatabaseFile()
+        configureAdvisorPopover()
         AppSetup.start { [weak self] in self?.refreshModels(forceAppServer: true) }
         updater = AppUpdater(mayInstall: { [weak self] in
             guard let self else { return false }
-            return !self.switcher.isBusy && !self.reasoningSwitcher.isBusy && !self.speedSwitcher.isBusy
+            return !self.switcher.isBusy && !self.claudeSwitcher.isBusy && !self.reasoningSwitcher.isBusy && !self.speedSwitcher.isBusy
         })
         updater?.start()
         // Instant startup from the cached list, then refresh from Codex itself.
@@ -99,11 +127,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     // MARK: - Layout and visibility
 
-    /// Positions or hides one bar per Codex window for the latest tracker snapshot.
+    /// Positions or hides one bar per Codex or Claude Code window for the latest tracker snapshot.
     private func layout(for snapshot: CodexWindowTracker.Snapshot) {
-        watcher.update(pid: snapshot.codexIsFrontmost ? snapshot.codexPID : nil, models: allModels)
+        let host = snapshot.activeHost
+        let hostModels = modelsForHost(host)
+        let hostVisibleModels = visibleModelsForHost(host)
+        watcher.update(pid: snapshot.activeIsFrontmost ? snapshot.activePID : nil, host: host, models: hostModels)
 
-        let shownWindows = snapshot.shouldShowToolbar ? snapshot.taskWindows.filter { !$0.isMostlyCovered } : [] // A covered window's bar hides; it would otherwise float over the window hiding it (Ethan's multi-window default, Claude session 1b5d58ef).
+        let shownWindows = snapshot.shouldShowToolbar ? snapshot.activeTaskWindows.filter { !$0.isMostlyCovered } : [] // A covered window's bar hides; it would otherwise float over the window hiding it (Ethan's multi-window default, Claude session 1b5d58ef).
+        if !snapshot.shouldShowToolbar && advisorPopover.isVisible {
+            advisorPopover.hideWithoutCancelling()
+        }
         var shownWindowIDs = Set<CGWindowID>()
         var placedBarFrames: [CGRect] = [] // Frontmost windows place first, so two overlapping windows' bars cannot land on each other.
         var barContexts: [String] = []
@@ -114,6 +148,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             let existingBar = bars[window.id]
             let bar = existingBar ?? makeBar(for: window.id)
             madeBar = madeBar || existingBar == nil
+            bar.view.setHostApp(host)
+            bar.view.setCatalogModels(hostModels)
+            bar.view.setModels(hostVisibleModels)
             bar.view.availableWidth = windowScreen.visibleFrame.width // Measure the normal strip every time; using the already-moved/wrapped bar would alternate between anchors.
             let normalFrame = BarPlacement.place(window: window.frame, visibleFrame: windowScreen.visibleFrame,
                                                  contentSize: bar.view.preferredSize)
@@ -137,7 +174,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             bar.panel.place(frame: frame, obstructingWindows: snapshot.agentFlowPanelFrames) // Only Flow's panels raise the bar's level; other Codex windows are normal level, below it already.
             placedBarFrames.append(frame)
             shownWindowIDs.insert(window.id)
-            barContexts.append("\(window.id):has-flow=\(flow != nil):display=\(targetScreen.localizedName)")
+            barContexts.append("\(window.id):host=\(host.rawValue):has-flow=\(flow != nil):display=\(targetScreen.localizedName)")
             barResults.append("\(window.id):frame=\(frame):level=\(bar.panel.level.rawValue)")
         }
         for (id, bar) in bars where !shownWindowIDs.contains(id) {
@@ -146,7 +183,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         }
         if madeBar { applyLatestReading() }
 
-        let context = "requested=\(snapshot.shouldShowToolbar) codex-frontmost=\(snapshot.codexIsFrontmost) codex-context=\(snapshot.toolbarContextIsActive) frontmost-pid=\(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0) task-windows=\(snapshot.taskWindows.count) shown=[\(barContexts.joined(separator: ","))]"
+        let context = "requested=\(snapshot.shouldShowToolbar) host=\(host.rawValue) active-frontmost=\(snapshot.activeIsFrontmost) context=\(snapshot.toolbarContextIsActive) frontmost-pid=\(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0) task-windows=\(snapshot.activeTaskWindows.count) shown=[\(barContexts.joined(separator: ","))]"
         if lastToolbarVisibilityContext != context {
             Log.info("toolbar-presentation \(context) flow-panels=\(snapshot.agentFlowPanelFrames.count) bars=[\(barResults.joined(separator: ","))] app-hidden=\(NSApp.isHidden)") // Log the result and chosen display on visibility/context changes, without logging every drag frame.
             lastToolbarVisibilityContext = context
@@ -155,15 +192,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     /// Builds the bar for a newly seen window, already showing the current model list.
     private func makeBar(for windowID: CGWindowID) -> WindowBar {
+        let host = tracker.snapshot.activeHost
         let bar = WindowBar()
         bar.panel.contentView = bar.view
+        bar.view.setHostApp(host)
         bar.view.onSelect = { [weak self] model in self?.switchTo(model, from: windowID) }
         bar.view.onSelectEffort = { [weak self] effort in self?.changeEffort(to: effort, from: windowID) }
         bar.view.onCycleSpeed = { [weak self] in self?.changeSpeed(.cycle, from: windowID) }
+        bar.view.onRecommendModel = { [weak self] anchor in self?.startRecommendModel(from: windowID, anchor: anchor) }
+        bar.view.onOptimizePrompt = { [weak self] anchor in self?.startOptimizePrompt(from: windowID, anchor: anchor) }
         bar.view.onStatusClick = { [weak self] in self?.statusClicked() }
         bar.view.menuProvider = { [weak self] in self?.makeMenu() ?? NSMenu() }
-        bar.view.setCatalogModels(allModels)
-        bar.view.setModels(visibleModels)
+        bar.view.setCatalogModels(modelsForHost(host))
+        bar.view.setModels(visibleModelsForHost(host))
         bar.view.onSizeChange = { [weak self] in // Set after the first `setModels` so building a bar inside `layout` cannot restart it.
             guard let self else { return }
             self.layout(for: self.tracker.snapshot)
@@ -178,20 +219,26 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         guard let reading = latestReading,
               let window = tracker.snapshot.taskWindow(matching: reading.windowBounds), let bar = bars[window.id] else { return }
         bar.view.setCurrentSelection(reading.selection)
-        let offered = allModels.first { $0.id == reading.selection.modelID }?.speedTiers ?? []
-        bar.view.setCurrentSpeed(reading.selection.verifiedVoiceSpeed ??
-            speedSwitcher.observe(iconVisible: reading.selection.speedIconVisible, offered: offered,
-                                  saved: reading.selection.savedSpeed))
+        if tracker.snapshot.activeHost == .codex {
+            let offered = allModels.first { $0.id == reading.selection.modelID }?.speedTiers ?? []
+            bar.view.setCurrentSpeed(reading.selection.verifiedVoiceSpeed ??
+                speedSwitcher.observe(iconVisible: reading.selection.speedIconVisible, offered: offered,
+                                      saved: reading.selection.savedSpeed))
+        }
     }
 
     /// The bar that reports an action: the clicked bar, or the focused window's for Agentic Mouse URLs.
     private func actingBar(for windowID: CGWindowID?) -> BarView? {
-        (windowID ?? tracker.snapshot.focusedWindowID).flatMap { bars[$0]?.view }
+        (windowID ?? tracker.snapshot.activeFocusedWindowID).flatMap { bars[$0]?.view }
     }
 
     /// A click on another window's bar acts on that window. The raise runs on the queue every switcher uses, so the action queued next finds it focused (Ethan's multi-window default, Claude session 1b5d58ef). Agentic Mouse passes nil and keeps targeting the focused window.
     private func raiseWindow(_ windowID: CGWindowID?, pid: pid_t) {
-        guard let windowID, let bounds = tracker.snapshot.taskWindows.first(where: { $0.id == windowID })?.bounds else { return }
+        let bounds = windowID.flatMap { id in
+            tracker.snapshot.activeTaskWindows.first(where: { $0.id == id })?.bounds
+                ?? tracker.snapshot.taskWindows.first(where: { $0.id == id })?.bounds
+        }
+        guard let bounds else { return }
         AX.enqueueAction { CodexWindowTracker.raise(windowAt: bounds, pid: pid) }
     }
 
@@ -221,11 +268,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         allModels = models
         let hidden = Preferences.hiddenModelIDs
         Log.info("catalog-apply known=[\(models.map(\.id).joined(separator: ","))] visible=[\(models.filter { !$0.hidden && !hidden.contains($0.id) }.map(\.id).joined(separator: ","))]")
-        barViews.forEach {
-            $0.setCatalogModels(allModels)
-            $0.setModels(visibleModels)
+        if tracker.snapshot.activeHost == .codex {
+            barViews.forEach {
+                $0.setCatalogModels(allModels)
+                $0.setModels(visibleModels)
+            }
+            watcher.update(pid: tracker.snapshot.codexIsFrontmost ? tracker.snapshot.codexPID : nil, host: .codex, models: allModels)
         }
-        watcher.update(pid: tracker.snapshot.codexIsFrontmost ? tracker.snapshot.codexPID : nil, models: allModels)
         layout(for: tracker.snapshot)
     }
 
@@ -306,6 +355,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     }
 
     private func changeEffort(to effort: String, from windowID: CGWindowID) {
+        if tracker.snapshot.activeHost == .claudeDesktop {
+            applyClaudeSelection(modelID: nil, effort: effort, from: windowID, completion: nil)
+            return
+        }
         guard let modelID = bars[windowID]?.view.currentModelIdentifier else { return }
         changeEffort(.select(effort, modelID: modelID), from: windowID)
     }
@@ -379,6 +432,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private func switchTo(_ model: CodexModel, enableUltrafast: Bool = false, from windowID: CGWindowID? = nil) {
         guard AX.isTrusted else {
             updateTrustStatus(prompt: true)
+            return
+        }
+        if tracker.snapshot.activeHost == .claudeDesktop && !enableUltrafast {
+            applyClaudeSelection(modelID: model.id, effort: nil, from: windowID, completion: nil)
             return
         }
         guard let codex = tracker.codexApp else { return }
@@ -458,11 +515,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
 
+        let host = tracker.snapshot.activeHost
+        let hostModels = modelsForHost(host)
+
         // Models submenu: tick to show a model in the bar, untick to hide it.
-        let modelsItem = NSMenuItem(title: "Models", action: nil, keyEquivalent: "")
+        let modelsItem = NSMenuItem(title: "Models (\(host.shortLabel))", action: nil, keyEquivalent: "")
         let modelsMenu = NSMenu()
         let hidden = Preferences.hiddenModelIDs
-        for model in allModels where !model.hidden {
+        for model in hostModels where !model.hidden {
             let item = NSMenuItem(title: model.displayName, action: #selector(toggleModel(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = model.id
@@ -475,6 +535,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         let refresh = NSMenuItem(title: "Refresh models", action: #selector(refreshFromMenu), keyEquivalent: "")
         refresh.target = self
         menu.addItem(refresh)
+
+        let advisorSettings = NSMenuItem(title: "Gemini Advisor Settings…", action: #selector(openAdvisorSettings), keyEquivalent: ",")
+        advisorSettings.target = self
+        menu.addItem(advisorSettings)
 
         menu.addItem(.separator())
         let check = NSMenuItem(title: "Check for updates…", action: #selector(checkForUpdates), keyEquivalent: "")
@@ -507,11 +571,393 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         var hidden = Preferences.hiddenModelIDs
         if hidden.contains(id) { hidden.remove(id) } else { hidden.insert(id) }
         Preferences.hiddenModelIDs = hidden
-        barViews.forEach { $0.setModels(visibleModels) }
+        let host = tracker.snapshot.activeHost
+        barViews.forEach { $0.setModels(visibleModelsForHost(host)) }
         layout(for: tracker.snapshot)
     }
 
     @objc private func refreshFromMenu() { refreshModels() }
+
+    @objc private func openAdvisorSettings() { settingsWindow.show() }
+
+    // MARK: - AI Prompt Advisor & Optimizer
+
+    private func configureAdvisorPopover() {
+        advisorPopover.onCancelRequest = { [weak self] in
+            self?.inFlightAdvisorToken?.cancel()
+            self?.inFlightAdvisorToken = nil
+            self?.barViews.forEach { $0.setBusyAdvisor(recommend: false, optimize: false) }
+        }
+        advisorPopover.onRetryRequest = { [weak self] mode in
+            guard let self else { return }
+            switch mode {
+            case .recommendation:
+                self.startRecommendModel(from: self.activeAdvisorWindowID, anchor: self.activeAdvisorAnchor)
+            case .optimization:
+                self.startOptimizePrompt(from: self.activeAdvisorWindowID, anchor: self.activeAdvisorAnchor)
+            }
+        }
+        advisorPopover.onApplyRecommendation = { [weak self] rec, host in
+            self?.applyRecommendation(rec, host: host, from: self?.activeAdvisorWindowID)
+        }
+        advisorPopover.onReplaceDraft = { [weak self] newText, snapshot, force, completion in
+            guard let self,
+                  AX.isTrusted,
+                  let app = self.tracker.runningApp(for: snapshot.host) else {
+                completion(.failed("Target application is not running or Accessibility is not granted."))
+                return
+            }
+            let bounds = self.windowBounds(for: self.activeAdvisorWindowID, host: snapshot.host)
+            let models = self.modelsForHost(snapshot.host)
+            self.watcher.setSuspended(true)
+            AX.enqueueAction {
+                let result = DesktopPromptBridge.replaceDraft(
+                    with: newText,
+                    expectedOriginal: snapshot.promptText,
+                    force: force,
+                    host: snapshot.host,
+                    windowBounds: bounds,
+                    app: app,
+                    models: models
+                )
+                DispatchQueue.main.async {
+                    self.watcher.setSuspended(false)
+                    self.watcher.refreshSoon()
+                    completion(result)
+                }
+            }
+        }
+        advisorPopover.onOpenSettings = { [weak self] in
+            self?.settingsWindow.show()
+        }
+    }
+
+    private func windowBounds(for windowID: CGWindowID?, host: TargetHostApp) -> CGRect? {
+        let list = host == .codex ? tracker.snapshot.taskWindows : tracker.snapshot.claudeTaskWindows
+        if let windowID, let exact = list.first(where: { $0.id == windowID }) {
+            return exact.bounds
+        }
+        return list.first?.bounds
+    }
+
+    private func startRecommendModel(from windowID: CGWindowID?, anchor: NSView?) {
+        let host = tracker.snapshot.activeHost
+        guard AX.isTrusted else {
+            updateTrustStatus(prompt: true)
+            advisorPopover.showMessage(
+                mode: .recommendation,
+                title: "Accessibility Required",
+                message: "Grant Accessibility access in System Settings → Privacy & Security → Accessibility so Codex Model Bar can read your draft prompt.",
+                host: host,
+                anchor: anchor,
+                allowRetry: false
+            )
+            return
+        }
+        guard let app = tracker.runningApp(for: host) else { return }
+        inFlightAdvisorToken?.cancel()
+        activeAdvisorAnchor = anchor
+        activeAdvisorHost = host
+        activeAdvisorWindowID = windowID
+
+        let evalConfig = AdvisorPreferences.evaluationConfig
+        barViews.forEach { $0.setBusyAdvisor(recommend: true, optimize: false) }
+        advisorPopover.showRecommendationLoading(anchor: anchor, host: host, modelName: evalConfig.resolvedModelID)
+
+        let bounds = windowBounds(for: windowID, host: host)
+        let hostModels = modelsForHost(host)
+        let includeContext = AdvisorPreferences.includeConversationContext
+
+        AX.enqueueAction { [weak self] in
+            let snapshot = DesktopPromptBridge.readPromptSnapshot(
+                host: host,
+                windowBounds: bounds,
+                pid: app.processIdentifier,
+                models: hostModels,
+                includeContext: includeContext
+            )
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                guard let snapshot, snapshot.hasNonEmptyPrompt else {
+                    self.barViews.forEach { $0.setBusyAdvisor(recommend: false, optimize: false) }
+                    let msg = snapshot == nil
+                        ? "Could not locate an active prompt composer in \(host.shortLabel)."
+                        : "Your \(host.shortLabel) prompt composer is empty. Type a draft prompt first, then click Recommend Model."
+                    self.advisorPopover.showMessage(
+                        mode: .recommendation,
+                        title: "AI Model Recommendation",
+                        message: msg,
+                        host: host,
+                        anchor: anchor,
+                        allowRetry: true
+                    )
+                    return
+                }
+
+                self.inFlightAdvisorToken = self.advisorService.recommendModel(
+                    for: snapshot,
+                    liveModels: hostModels,
+                    configuration: evalConfig
+                ) { [weak self] result in
+                    guard let self else { return }
+                    self.inFlightAdvisorToken = nil
+                    self.barViews.forEach { $0.setBusyAdvisor(recommend: false, optimize: false) }
+                    switch result {
+                    case .success(let rec):
+                        self.advisorPopover.showRecommendationResult(rec, snapshot: snapshot, anchor: anchor)
+                    case .failure(let err):
+                        if (err as? GeminiClientError) == .cancelled { return }
+                        self.advisorPopover.showMessage(
+                            mode: .recommendation,
+                            title: "Recommendation Failed",
+                            message: err.localizedDescription,
+                            host: host,
+                            anchor: anchor,
+                            allowRetry: true
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func startOptimizePrompt(from windowID: CGWindowID?, anchor: NSView?) {
+        let host = tracker.snapshot.activeHost
+        guard AX.isTrusted else {
+            updateTrustStatus(prompt: true)
+            advisorPopover.showMessage(
+                mode: .optimization,
+                title: "Accessibility Required",
+                message: "Grant Accessibility access in System Settings → Privacy & Security → Accessibility so Codex Model Bar can read and update your draft prompt.",
+                host: host,
+                anchor: anchor,
+                allowRetry: false
+            )
+            return
+        }
+        guard let app = tracker.runningApp(for: host) else { return }
+        inFlightAdvisorToken?.cancel()
+        activeAdvisorAnchor = anchor
+        activeAdvisorHost = host
+        activeAdvisorWindowID = windowID
+
+        let optConfig = AdvisorPreferences.optimizationConfig
+        barViews.forEach { $0.setBusyAdvisor(recommend: false, optimize: true) }
+        advisorPopover.showOptimizationLoading(anchor: anchor, host: host, modelName: optConfig.resolvedModelID)
+
+        let bounds = windowBounds(for: windowID, host: host)
+        let hostModels = modelsForHost(host)
+        let includeContext = AdvisorPreferences.includeConversationContext
+
+        AX.enqueueAction { [weak self] in
+            let snapshot = DesktopPromptBridge.readPromptSnapshot(
+                host: host,
+                windowBounds: bounds,
+                pid: app.processIdentifier,
+                models: hostModels,
+                includeContext: includeContext
+            )
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                guard let snapshot, snapshot.hasNonEmptyPrompt else {
+                    self.barViews.forEach { $0.setBusyAdvisor(recommend: false, optimize: false) }
+                    let msg = snapshot == nil
+                        ? "Could not locate an active prompt composer in \(host.shortLabel)."
+                        : "Your \(host.shortLabel) prompt composer is empty. Type a draft prompt first, then click Optimize Prompt."
+                    self.advisorPopover.showMessage(
+                        mode: .optimization,
+                        title: "AI Prompt Optimizer",
+                        message: msg,
+                        host: host,
+                        anchor: anchor,
+                        allowRetry: true
+                    )
+                    return
+                }
+
+                self.inFlightAdvisorToken = self.advisorService.optimizePrompt(
+                    for: snapshot,
+                    configuration: optConfig
+                ) { [weak self] result in
+                    guard let self else { return }
+                    self.inFlightAdvisorToken = nil
+                    self.barViews.forEach { $0.setBusyAdvisor(recommend: false, optimize: false) }
+                    switch result {
+                    case .success(let optimized):
+                        self.advisorPopover.showOptimizationResult(optimized, snapshot: snapshot, anchor: anchor)
+                    case .failure(let err):
+                        if (err as? GeminiClientError) == .cancelled { return }
+                        self.advisorPopover.showMessage(
+                            mode: .optimization,
+                            title: "Optimization Failed",
+                            message: err.localizedDescription,
+                            host: host,
+                            anchor: anchor,
+                            allowRetry: true
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func applyRecommendation(_ rec: ModelRecommendation, host: TargetHostApp, from windowID: CGWindowID?) {
+        guard AX.isTrusted else {
+            updateTrustStatus(prompt: true)
+            advisorPopover.markRecommendationApplied(success: false, message: "Accessibility access required.")
+            return
+        }
+        switch host {
+        case .claudeDesktop:
+            applyClaudeSelection(modelID: rec.recommendedModelID, effort: rec.reasoningEffort, from: windowID) { [weak self] ok, msg in
+                self?.advisorPopover.markRecommendationApplied(success: ok, message: msg)
+            }
+        case .codex:
+            guard let codex = tracker.codexApp,
+                  let targetModel = allModels.first(where: { $0.id == rec.recommendedModelID }) else {
+                advisorPopover.markRecommendationApplied(success: false, message: "Recommended model is not in Codex's catalog.")
+                return
+            }
+            let bar = actingBar(for: windowID)
+            let alreadyModel = bar?.currentModelIdentifier == targetModel.id
+            let applyEffortStep: (Bool) -> Void = { [weak self] didSwitchModel in
+                guard let self else { return }
+                guard targetModel.supportedEfforts.contains(rec.reasoningEffort) else {
+                    self.advisorPopover.markRecommendationApplied(success: true)
+                    return
+                }
+                self.barViews.forEach { $0.setBusyReasoning(true) }
+                self.watcher.setSuspended(true)
+                self.raiseWindow(windowID, pid: codex.processIdentifier)
+                self.reasoningSwitcher.change(.select(rec.reasoningEffort, modelID: targetModel.id), allModels: self.allModels, codex: codex) { [weak self] effResult in
+                    guard let self else { return }
+                    self.barViews.forEach { $0.setBusyReasoning(false) }
+                    self.watcher.setSuspended(false)
+                    self.watcher.refreshSoon()
+                    switch effResult {
+                    case .changed, .requested:
+                        self.advisorPopover.markRecommendationApplied(success: true)
+                    case .cancelled, .cancelledForTyping:
+                        self.advisorPopover.markRecommendationApplied(success: false, message: "Cancelled while typing.")
+                    case .failed(let reason):
+                        bar?.showStatus(reason, color: .systemOrange)
+                        if didSwitchModel && reason == "Set reasoning shortcuts in Codex" {
+                            let effortLabel = CurrentModelMatcher.label(forEffort: rec.reasoningEffort)
+                            self.advisorPopover.markRecommendationApplied(
+                                success: true,
+                                message: "Model set to \(targetModel.displayName). Bind Reasoning shortcuts in Codex Settings to auto-set \(effortLabel)."
+                            )
+                        } else {
+                            self.advisorPopover.markRecommendationApplied(success: false, message: reason)
+                        }
+                    }
+                }
+            }
+
+            if alreadyModel {
+                applyEffortStep(false)
+                return
+            }
+
+            barViews.forEach { $0.setBusyModel(id: targetModel.id) }
+            bar?.showStatus(nil)
+            watcher.setSuspended(true)
+            raiseWindow(windowID, pid: codex.processIdentifier)
+            switcher.switchModel(to: targetModel, allModels: allModels, codex: codex) { [weak self] result in
+                guard let self else { return }
+                self.barViews.forEach { $0.setBusyModel(id: nil) }
+                switch result {
+                case .switched(let selection), .alreadyCurrent(let selection):
+                    bar?.setCurrentSelection(selection)
+                    self.watcher.setSuspended(false)
+                    self.watcher.refreshSoon()
+                    if selection.effort == rec.reasoningEffort {
+                        self.advisorPopover.markRecommendationApplied(success: true)
+                    } else {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            applyEffortStep(true)
+                        }
+                    }
+                case .requested:
+                    self.watcher.setSuspended(false)
+                    self.watcher.refreshSoon()
+                    let targetModels = self.allModels
+                    let pid = codex.processIdentifier
+                    let bounds = self.windowBounds(for: windowID, host: .codex)
+                    AX.enqueueAction {
+                        _ = CodexControlWait.until(timeout: 1.5) {
+                            guard let win = DesktopPromptBridge.targetWindow(pid: pid, matching: bounds) else { return false }
+                            let located = CodexUI.Cache.current(window: win, models: targetModels, forceRefresh: true)
+                            guard let title = located.modelButton.map(AX.title) else { return false }
+                            return CurrentModelMatcher.model(forButtonTitle: title, among: targetModels)?.id == targetModel.id
+                        }
+                        DispatchQueue.main.async {
+                            applyEffortStep(true)
+                        }
+                    }
+                case .cancelledForTyping:
+                    self.watcher.setSuspended(false)
+                    self.advisorPopover.markRecommendationApplied(success: false, message: "Cancelled while typing.")
+                case .failed(let reason, _):
+                    self.watcher.setSuspended(false)
+                    bar?.showStatus(reason, color: .systemRed)
+                    self.advisorPopover.markRecommendationApplied(success: false, message: reason)
+                }
+            }
+        }
+    }
+
+    private func applyClaudeSelection(
+        modelID: String?,
+        effort: String?,
+        from windowID: CGWindowID?,
+        completion: ((Bool, String?) -> Void)?
+    ) {
+        guard AX.isTrusted else {
+            updateTrustStatus(prompt: true)
+            completion?(false, "Accessibility access required.")
+            return
+        }
+        guard let claude = tracker.claudeApp else {
+            completion?(false, "Claude Desktop is not running.")
+            return
+        }
+        let bar = actingBar(for: windowID)
+        if let modelID { barViews.forEach { $0.setBusyModel(id: modelID) } }
+        if effort != nil { barViews.forEach { $0.setBusyReasoning(true) } }
+        bar?.showStatus(nil)
+        watcher.setSuspended(true)
+
+        let bounds = windowBounds(for: windowID, host: .claudeDesktop)
+        claudeSwitcher.apply(
+            modelID: modelID,
+            effort: effort,
+            allModels: claudeModels,
+            claudeApp: claude,
+            windowBounds: bounds
+        ) { [weak self] result in
+            guard let self else { return }
+            self.barViews.forEach {
+                $0.setBusyModel(id: nil)
+                $0.setBusyReasoning(false)
+            }
+            self.watcher.setSuspended(false)
+            self.watcher.refreshSoon()
+            self.updater?.resumeIfIdle()
+
+            switch result {
+            case .switched(let selection), .alreadyCurrent(let selection):
+                bar?.setCurrentSelection(selection)
+                completion?(true, nil)
+            case .cancelledForTyping:
+                bar?.showStatus("Switch cancelled while typing", color: .systemOrange)
+                completion?(false, "Cancelled while typing")
+            case .failed(let reason):
+                bar?.showStatus(reason, color: .systemRed)
+                completion?(false, reason)
+            }
+        }
+    }
 
     @objc private func checkForUpdates() { updater?.checkForUpdates() }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {

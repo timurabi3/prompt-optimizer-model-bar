@@ -1,0 +1,194 @@
+import XCTest
+@testable import CodexModelBarCore
+
+final class AdvisorCoreTests: XCTestCase {
+    func testModelKnowledgeBaseFiltersAndEnrichesLiveCodexCatalog() {
+        let live = [
+            CodexModel(id: "gpt-6.2-sol", displayName: "GPT-6.2-Sol",
+                       description: "Fast, go-to model", hidden: false,
+                       supportedEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"], defaultEffort: "low"),
+            CodexModel(id: "gpt-6.1-terra", displayName: "GPT-6.1 Terra",
+                       description: "Visual/efficient", hidden: false,
+                       supportedEfforts: ["low", "medium", "high"], defaultEffort: "low"),
+            CodexModel(id: "codex-auto-review", displayName: "Codex Auto Review",
+                       description: "Internal review", hidden: true,
+                       supportedEfforts: ["medium"]),
+        ]
+
+        let effective = ModelKnowledgeBase.effectiveCatalog(for: .codex, liveModels: live, overrideURL: nil)
+        XCTAssertEqual(effective.map(\.id), ["gpt-6.2-sol", "gpt-6.1-terra"])
+        XCTAssertEqual(effective[0].relativeUsageCost, 1.0)
+        XCTAssertFalse(effective[0].benchmarks.isEmpty)
+        XCTAssertEqual(effective[1].supportedEfforts, ["low", "medium", "high"])
+    }
+
+    func testModelKnowledgeBaseLoadsAndMergesUserOverrides() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let overrideURL = dir.appendingPathComponent("model-database.json")
+        let custom = ModelProfile(
+            id: "gpt-6.1-terra",
+            displayName: "GPT-6.1 Terra",
+            hostApps: [.codex],
+            tier: .efficient,
+            supportedEfforts: ["low", "medium", "high"],
+            defaultEffort: "medium",
+            contextWindow: 500_000,
+            relativeUsageCost: 0.42,
+            referencePricing: "Custom test override",
+            benchmarks: ["CustomBench": "99%"],
+            strengths: ["Custom strength"],
+            weaknesses: [],
+            bestFor: "Custom override test"
+        )
+        let data = try JSONEncoder().encode([custom])
+        try data.write(to: overrideURL)
+
+        let loaded = ModelKnowledgeBase.loadProfiles(overrideURL: overrideURL)
+        let matched = try XCTUnwrap(loaded.first { $0.id == "gpt-6.1-terra" })
+        XCTAssertEqual(matched.relativeUsageCost, 0.42)
+        XCTAssertEqual(matched.benchmarks["CustomBench"], "99%")
+    }
+
+    func testEvaluationPromptIncludesLiveCatalogContextAndUsagePressure() {
+        let snapshot = PromptSnapshot(
+            host: .claudeDesktop,
+            promptText: "Update retry delay in webhook.ts from 2s to 5s",
+            currentModelID: "claude-opus-5-5",
+            currentModelDisplayName: "Opus 5.5",
+            currentEffort: "xhigh",
+            usageNotice: "Usage: 99% of 5-hour limit, Resets at 3:00 PM",
+            sessionTitle: "Fix webhook retries",
+            conversationContext: "User: webhook.ts currently uses delayMs = 2000"
+        )
+        let catalog = ModelKnowledgeBase.effectiveCatalog(
+            for: .claudeDesktop,
+            liveModels: ModelKnowledgeBase.claudeDesktopCatalogModels(overrideURL: nil),
+            overrideURL: nil
+        )
+        let messages = AdvisorPromptBuilder.buildEvaluationMessages(snapshot: snapshot, catalog: catalog)
+
+        XCTAssertTrue(messages.system.contains("LEAST resource-intensive"))
+        XCTAssertTrue(messages.system.contains("Do NOT execute"))
+        XCTAssertTrue(messages.user.contains("Usage: 99% of 5-hour limit"))
+        XCTAssertTrue(messages.user.contains("Fix webhook retries"))
+        XCTAssertTrue(messages.user.contains("claude-haiku-5-5"))
+        XCTAssertTrue(messages.user.contains("Terminal-Bench 4.0"))
+        XCTAssertTrue(messages.user.contains("Update retry delay in webhook.ts"))
+    }
+
+    func testParseRecommendationHandlesMarkdownFencesAliasesAndEffortSnapping() throws {
+        let catalog = ModelKnowledgeBase.effectiveCatalog(
+            for: .codex,
+            liveModels: [
+                CodexModel(id: "gpt-6.1-terra", displayName: "GPT-6.1 Terra", supportedEfforts: ["low", "medium", "high"]),
+                CodexModel(id: "gpt-6.2-sol", displayName: "GPT-6.2-Sol", supportedEfforts: ["low", "medium", "high", "xhigh"]),
+            ],
+            overrideURL: nil
+        )
+
+        let raw = """
+        Here is my analysis:
+        ```json
+        {
+          "recommended_model_id": "GPT-6.1 Terra",
+          "reasoning_effort": "Extra High",
+          "complexity": 3,
+          "confidence": "High",
+          "explanation": "The prompt requires straightforward changes to existing automation logic and does not justify a flagship model.",
+          "key_factors": ["localized change", "no architectural risk"],
+          "usage_impact": "0.5x baseline quota"
+        }
+        ```
+        """
+        let rec = try AdvisorPromptBuilder.parseRecommendation(
+            raw: raw,
+            availableCatalog: catalog,
+            evaluatedByModel: "gemini-3.8-flash-medium",
+            latencySeconds: 1.8
+        )
+        XCTAssertEqual(rec.recommendedModelID, "gpt-6.1-terra")
+        XCTAssertEqual(rec.recommendedModelName, "GPT-6.1 Terra")
+        // Effort snapped from xhigh -> high because live Terra fixture only exposes low/medium/high.
+        XCTAssertEqual(rec.reasoningEffort, "high")
+        XCTAssertEqual(rec.complexityScore, 3)
+        XCTAssertEqual(rec.confidence, .high)
+        XCTAssertEqual(rec.keyFactors, ["localized change", "no architectural risk"])
+    }
+
+    func testParseRecommendationRejectsUnknownModelOrMalformedJSONWithoutHeuristicFallback() {
+        let catalog = ModelKnowledgeBase.effectiveCatalog(for: .claudeDesktop, liveModels: [], overrideURL: nil)
+
+        let unknownModel = """
+        {"recommended_model_id":"gpt-99-imaginary","reasoning_effort":"medium","complexity":5,"confidence":"High","explanation":"test"}
+        """
+        XCTAssertThrowsError(try AdvisorPromptBuilder.parseRecommendation(
+            raw: unknownModel, availableCatalog: catalog, evaluatedByModel: "gemini", latencySeconds: 1
+        )) { error in
+            XCTAssertEqual(error as? AdvisorParseError, .unknownRecommendedModel("gpt-99-imaginary"))
+        }
+
+        XCTAssertThrowsError(try AdvisorPromptBuilder.parseRecommendation(
+            raw: "not json at all", availableCatalog: catalog, evaluatedByModel: "gemini", latencySeconds: 1
+        ))
+    }
+
+    func testOptimizationPromptAndParserPreserveIdentifiersAndLanguage() throws {
+        let draft = "Fix timeout in https://api.example.com/v2/hooks inside `retryHandler()` auf Deutsch bitte"
+        let snapshot = PromptSnapshot(host: .claudeDesktop, promptText: draft)
+        let built = AdvisorPromptBuilder.buildOptimizationMessages(snapshot: snapshot)
+
+        XCTAssertTrue(built.system.contains("Preserve All Technical Artifacts Verbatim"))
+        XCTAssertTrue(built.system.contains("Preserve Language"))
+        XCTAssertTrue(built.user.contains("https://api.example.com/v2/hooks"))
+
+        let rawResponse = """
+        {
+          "optimized_prompt": "Behebe das Timeout-Problem in `retryHandler()` für den Endpunkt https://api.example.com/v2/hooks.\\n\\nAnforderungen:\\n- Bestehende Retry-Semantik beibehalten\\n- Abschließend Unit-Tests ausführen",
+          "changes_summary": ["Added structured verification step", "Preserved URL, function identifier, and German phrasing"]
+        }
+        """
+        let parsed = try AdvisorPromptBuilder.parseOptimization(
+            raw: rawResponse,
+            originalPrompt: draft,
+            optimizedByModel: "gemini-4-neon-xhigh",
+            latencySeconds: 4.2
+        )
+        XCTAssertTrue(parsed.optimizedPrompt.contains("https://api.example.com/v2/hooks"))
+        XCTAssertTrue(parsed.optimizedPrompt.contains("retryHandler()"))
+        XCTAssertEqual(parsed.changesSummary.count, 2)
+    }
+
+    func testClaudeModelParsingHandlesButtonTitlesEffortsAndProseMirrorEmptyValues() {
+        let models = ModelKnowledgeBase.claudeDesktopCatalogModels(overrideURL: nil)
+
+        let sonnetExtra = ClaudeModelParsing.selection(forButtonTitle: "Model: Sonnet 5.5 Extra", among: models)
+        XCTAssertEqual(sonnetExtra.modelID, "claude-sonnet-5-5")
+        XCTAssertEqual(sonnetExtra.effort, "xhigh")
+
+        let opusHigh = ClaudeModelParsing.selection(forButtonTitle: "Model: Opus 5.5 High", among: models)
+        XCTAssertEqual(opusHigh.modelID, "claude-opus-5-5")
+        XCTAssertEqual(opusHigh.effort, "high")
+
+        let haikuPlain = ClaudeModelParsing.selection(forButtonTitle: "Model: Haiku 5.5", among: models)
+        XCTAssertEqual(haikuPlain.modelID, "claude-haiku-5-5")
+        XCTAssertNil(haikuPlain.effort)
+
+        XCTAssertEqual(ClaudeModelParsing.claudeMenuLabel(forEffortSlug: "xhigh"), "Extra")
+        XCTAssertEqual(ClaudeModelParsing.claudeMenuLabel(forEffortSlug: "medium"), "Medium")
+
+        XCTAssertEqual(ClaudeModelParsing.cleanComposerText(value: "\n", title: "Prompt", placeholder: "Type / for commands"), "")
+        XCTAssertEqual(ClaudeModelParsing.cleanComposerText(value: "Type / for commands", title: "Prompt", placeholder: "Type / for commands"), "")
+        XCTAssertEqual(ClaudeModelParsing.cleanComposerText(value: "Refactor auth", title: "Prompt", placeholder: "Type / for commands"), "Refactor auth")
+    }
+
+    func testGeminiTaskConfigurationResolvesModelAndReasoningLevels() {
+        XCTAssertEqual(GeminiTaskConfiguration.defaultEvaluation.resolvedModelID, "gemini-3.8-flash-medium")
+        XCTAssertEqual(GeminiTaskConfiguration.defaultOptimization.resolvedModelID, "gemini-4-neon-xhigh")
+        // 3.8 Flash tops out at high when xhigh is requested.
+        XCTAssertEqual(GeminiReasoningLevel.xhigh.resolvedModelID(baseModel: "gemini-3.8-flash"), "gemini-3.8-flash-high")
+        XCTAssertEqual(GeminiReasoningLevel.low.resolvedModelID(baseModel: "gemini-4-neon"), "gemini-4-neon-low")
+    }
+}

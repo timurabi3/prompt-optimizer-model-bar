@@ -38,15 +38,48 @@ final class CodexWindowTracker {
         /// The task window Codex has focused, whose bar reports Agentic Mouse actions.
         var focusedWindowID: CGWindowID?
 
+        /// Running Claude Desktop app (Claude Code interface), if any.
+        var claudePID: pid_t? = nil
+        var claudeWindowFrame: CGRect? = nil
+        var claudeIsFrontmost: Bool = false
+        var claudeTaskWindows: [TaskWindow] = []
+        var claudeFocusedWindowID: CGWindowID? = nil
+        var activeHost: TargetHostApp = .codex
+
+        var activePID: pid_t? { activeHost == .codex ? codexPID : claudePID }
+        var activeIsFrontmost: Bool { activeHost == .codex ? codexIsFrontmost : claudeIsFrontmost }
+        var activeWindowFrame: CGRect? { activeHost == .codex ? windowFrame : claudeWindowFrame }
+        var activeTaskWindows: [TaskWindow] { activeHost == .codex ? taskWindows : claudeTaskWindows }
+        var activeFocusedWindowID: CGWindowID? { activeHost == .codex ? focusedWindowID : claudeFocusedWindowID }
+
         var shouldShowToolbar: Bool {
-            codexPID != nil && (windowFrame != nil || !taskWindows.isEmpty) && (codexIsFrontmost || toolbarContextIsActive) // Keep Codex's Flow/accessory focus handoff visible, but do not float over unrelated work just because mirrored HUDs exist (task 01a0d315-7d5e-7be0-bc08-80626ca0729b).
+            switch activeHost {
+            case .codex:
+                return codexPID != nil && (windowFrame != nil || !taskWindows.isEmpty) && (codexIsFrontmost || toolbarContextIsActive) // Keep Codex's Flow/accessory focus handoff visible, but do not float over unrelated work just because mirrored HUDs exist (task 01a0d315-7d5e-7be0-bc08-80626ca0729b).
+            case .claudeDesktop:
+                return claudePID != nil && (claudeWindowFrame != nil || !claudeTaskWindows.isEmpty) && (claudeIsFrontmost || toolbarContextIsActive)
+            }
         }
 
-        /// Keep Flow or our accessory in Codex's context only until another ordinary app takes focus.
+        /// Keep Flow or our accessory in the active desktop app's context only until another ordinary app takes focus.
         mutating func updateForeground(pid: pid_t?, isCompanion: Bool, lastDirectApplicationPID: inout pid_t?) {
             if !isCompanion { lastDirectApplicationPID = pid }
             codexIsFrontmost = codexPID != nil && pid == codexPID
-            toolbarContextIsActive = codexPID != nil && lastDirectApplicationPID == codexPID && (codexIsFrontmost || isCompanion)
+            claudeIsFrontmost = claudePID != nil && pid == claudePID
+
+            if codexIsFrontmost {
+                activeHost = .codex
+            } else if claudeIsFrontmost {
+                activeHost = .claudeDesktop
+            } else if let claudePID, lastDirectApplicationPID == claudePID {
+                activeHost = .claudeDesktop
+            } else {
+                activeHost = .codex
+            }
+
+            let targetPID = activeHost == .codex ? codexPID : claudePID
+            let targetFrontmost = activeHost == .codex ? codexIsFrontmost : claudeIsFrontmost
+            toolbarContextIsActive = targetPID != nil && lastDirectApplicationPID == targetPID && (targetFrontmost || isCompanion)
         }
 
         /// Move beside Flow only when one of its visible surfaces covers the normal strip.
@@ -57,7 +90,8 @@ final class CodexWindowTracker {
 
         /// The task window an Accessibility read came from. Frontmost first: two windows only share a frame when one hides the other.
         func taskWindow(matching bounds: CGRect) -> TaskWindow? {
-            taskWindows.first { CodexWindowTracker.sameFrame($0.bounds, bounds) }
+            activeTaskWindows.first { CodexWindowTracker.sameFrame($0.bounds, bounds) }
+                ?? taskWindows.first { CodexWindowTracker.sameFrame($0.bounds, bounds) }
         }
     }
 
@@ -65,6 +99,7 @@ final class CodexWindowTracker {
     private(set) var snapshot = Snapshot(codexPID: nil, windowFrame: nil, codexIsFrontmost: false)
 
     private var trackedWindowID: CGWindowID?
+    private var trackedClaudeWindowID: CGWindowID?
     private var agentFlowPanelWindowIDs: [CGWindowID] = []
     private var fastTimer: Timer?
     private var slowTimer: Timer?
@@ -72,7 +107,7 @@ final class CodexWindowTracker {
     private var scanInFlight = false
     private var lastDirectApplicationPID: pid_t?
 
-    /// Minimum size for a window to count as the Codex main window.
+    /// Minimum size for a window to count as the Codex or Claude main window.
     private let minimumSize = CGSize(width: 480, height: 360)
 
     func start() {
@@ -105,46 +140,136 @@ final class CodexWindowTracker {
         return previous // Bundle enumeration can miss a still-running app; revalidate the exact known PID instead of silently hiding its toolbar.
     }
 
+    /// The running Claude Desktop app, if any.
+    var claudeApp: NSRunningApplication? {
+        if let app = NSRunningApplication.runningApplications(withBundleIdentifier: AppInfo.claudeBundleID)
+            .first(where: { !$0.isTerminated }) { return app }
+        guard let pid = snapshot.claudePID, let previous = NSRunningApplication(processIdentifier: pid),
+              !previous.isTerminated, previous.bundleIdentifier == AppInfo.claudeBundleID else { return nil }
+        return previous
+    }
+
+    func runningApp(for host: TargetHostApp) -> NSRunningApplication? {
+        switch host {
+        case .codex: return codexApp
+        case .claudeDesktop: return claudeApp
+        }
+    }
+
     // MARK: - Scanning
 
-    /// Full window-list scan: choose the Codex windows to follow.
+    /// Full window-list scan: choose the Codex and Claude Code windows to follow.
     func fullScan() {
         guard !scanInFlight else { return }
-        guard let app = codexApp else {
+        let codex = codexApp
+        let claude = claudeApp
+        if codex == nil && claude == nil {
             if let previousPID = snapshot.codexPID { Log.info("codex-discovery no-live-app previous-pid=\(previousPID)") }
             trackedWindowID = nil
-            publish(Snapshot(codexPID: nil, windowFrame: nil, codexIsFrontmost: false))
+            trackedClaudeWindowID = nil
+            var empty = Snapshot(codexPID: nil, windowFrame: nil, codexIsFrontmost: false)
+            updateForeground(in: &empty)
+            publish(empty)
             return
         }
-        let pid = app.processIdentifier
+        let codexPID = codex?.processIdentifier
+        let claudePID = claude?.processIdentifier
         let agentFlowPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: AppInfo.agentFlowBundleID)
             .map(\.processIdentifier))
         scanInFlight = true
         AX.queue.async { [weak self] in
             let needsMainWindow = AX.isTrusted
-            let mainWindow: AXUIElement? = AX.attribute(AXUIElementCreateApplication(pid), kAXMainWindowAttribute)
-            let mainFrame = mainWindow.flatMap(Self.axFrame)
-            let standardWindowFrames = Self.standardWindowFrames(pid: pid)
+            var codexMainFrame: CGRect?
+            var codexStandardFrames: [CGRect] = []
+            if let codexPID {
+                let mainWindow: AXUIElement? = AX.attribute(AXUIElementCreateApplication(codexPID), kAXMainWindowAttribute)
+                codexMainFrame = mainWindow.flatMap(Self.axFrame)
+                codexStandardFrames = Self.standardWindowFrames(pid: codexPID)
+            }
+
+            var claudeMainFrame: CGRect?
+            var claudeCodeFrames: [CGRect] = []
+            if let claudePID {
+                let axApp = AXUIElementCreateApplication(claudePID)
+                if needsMainWindow { AX.enableWebAccessibility(pid: claudePID) }
+                let mainWindow: AXUIElement? = AX.attribute(axApp, kAXMainWindowAttribute)
+                let allAXWindows: [AXUIElement] = AX.attribute(axApp, kAXWindowsAttribute) ?? []
+                let standardClaudeWindows = allAXWindows.filter {
+                    AX.string($0, kAXSubroleAttribute) == kAXStandardWindowSubrole as String
+                }
+                for win in standardClaudeWindows {
+                    if !needsMainWindow || ClaudeDesktopUI.isClaudeCodeWindow(win) {
+                        if let f = Self.axFrame(win) { claudeCodeFrames.append(f) }
+                    }
+                }
+                if let mainWindow, let frame = Self.axFrame(mainWindow),
+                   (!needsMainWindow || claudeCodeFrames.contains(where: { Self.sameFrame($0, frame) })) {
+                    claudeMainFrame = frame
+                } else {
+                    claudeMainFrame = claudeCodeFrames.first
+                }
+            }
+
             let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                 as? [[String: Any]] ?? []
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.scanInFlight = false
-                guard self.codexApp?.processIdentifier == pid else { self.fullScan(); return }
-                let chosen = Self.chooseWindow(in: infos, pid: pid, mainFrame: mainFrame,
-                                               needsMainWindow: needsMainWindow, minimumSize: self.minimumSize,
-                                               previousWindowID: self.trackedWindowID)
-                if self.trackedWindowID != chosen?.0 {
-                    Log.info("window-anchor id=\(chosen.map { String($0.0) } ?? "none") source=\(needsMainWindow ? "ax-main-window-or-last-visible" : "permission-setup")")
+                guard self.codexApp?.processIdentifier == codexPID && self.claudeApp?.processIdentifier == claudePID else {
+                    self.fullScan()
+                    return
                 }
-                self.trackedWindowID = chosen?.0
+
+                let chosenCodex = codexPID.flatMap { pid in
+                    Self.chooseWindow(in: infos, pid: pid, mainFrame: codexMainFrame,
+                                      needsMainWindow: needsMainWindow, minimumSize: self.minimumSize,
+                                      previousWindowID: self.trackedWindowID)
+                }
+                if self.trackedWindowID != chosenCodex?.0 {
+                    Log.info("window-anchor host=codex id=\(chosenCodex.map { String($0.0) } ?? "none") source=\(needsMainWindow ? "ax-main-window-or-last-visible" : "permission-setup")")
+                }
+                self.trackedWindowID = chosenCodex?.0
+
                 let panels = Self.agentFlowPanels(in: infos, pids: agentFlowPIDs)
                 self.agentFlowPanelWindowIDs = panels.map { $0.0 }
-                let windows = Self.taskWindows(in: infos, pid: pid, standardWindowFrames: standardWindowFrames, chosenWindowID: chosen?.0,
-                                               previousWindowIDs: needsMainWindow ? Set(self.snapshot.taskWindows.map(\.id)) : [], minimumSize: self.minimumSize) // Before Accessibility is granted only the permission bar shows, as before.
-                var next = Snapshot(codexPID: pid, windowFrame: chosen.map { Self.cocoa($0.1) },
+
+                let codexWindows = codexPID.map { pid in
+                    Self.taskWindows(in: infos, pid: pid, standardWindowFrames: codexStandardFrames,
+                                     chosenWindowID: chosenCodex?.0,
+                                     previousWindowIDs: needsMainWindow ? Set(self.snapshot.taskWindows.map(\.id)) : [],
+                                     minimumSize: self.minimumSize)
+                } ?? []
+
+                let chosenClaude: (CGWindowID, CGRect)?
+                let claudeWindows: [TaskWindow]
+                if let claudePID {
+                    if needsMainWindow && claudeCodeFrames.isEmpty {
+                        chosenClaude = nil
+                        claudeWindows = []
+                    } else {
+                        chosenClaude = Self.chooseWindow(in: infos, pid: claudePID, mainFrame: claudeMainFrame,
+                                                         needsMainWindow: needsMainWindow, minimumSize: self.minimumSize,
+                                                         previousWindowID: self.trackedClaudeWindowID)
+                        claudeWindows = Self.taskWindows(in: infos, pid: claudePID, standardWindowFrames: claudeCodeFrames,
+                                                         chosenWindowID: chosenClaude?.0,
+                                                         previousWindowIDs: needsMainWindow ? Set(self.snapshot.claudeTaskWindows.map(\.id)) : [],
+                                                         minimumSize: self.minimumSize)
+                    }
+                } else {
+                    chosenClaude = nil
+                    claudeWindows = []
+                }
+                if self.trackedClaudeWindowID != chosenClaude?.0 {
+                    Log.info("window-anchor host=claude id=\(chosenClaude.map { String($0.0) } ?? "none")")
+                }
+                self.trackedClaudeWindowID = chosenClaude?.0
+
+                var next = Snapshot(codexPID: codexPID, windowFrame: chosenCodex.map { Self.cocoa($0.1) },
                                     codexIsFrontmost: false, agentFlowPanelFrames: panels.map { Self.cocoa($0.1) },
-                                    taskWindows: windows, focusedWindowID: chosen?.0)
+                                    taskWindows: codexWindows, focusedWindowID: chosenCodex?.0,
+                                    claudePID: claudePID, claudeWindowFrame: chosenClaude.map { Self.cocoa($0.1) },
+                                    claudeIsFrontmost: false, claudeTaskWindows: claudeWindows,
+                                    claudeFocusedWindowID: chosenClaude?.0, activeHost: .codex)
                 self.updateForeground(in: &next)
                 self.publish(next)
             }
@@ -244,24 +369,46 @@ final class CodexWindowTracker {
     private func followTrackedWindow() {
         var next = snapshot
         updateForeground(in: &next) // Foreground changes must not wait behind slow composer reads on AX.queue.
-        next.taskWindows = next.taskWindows.compactMap { window in
-            let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, window.id) as? [[String: Any]] ?? []
-            guard let info = list.first, (info[kCGWindowIsOnscreen as String] as? Bool) == true,
-                  let bounds = Self.bounds(of: info) else { return nil }
-            var followed = window
-            followed.bounds = bounds
-            followed.frame = Self.cocoa(bounds)
-            return followed
+
+        func updateList(_ list: [TaskWindow]) -> [TaskWindow] {
+            list.compactMap { window in
+                let infoList = CGWindowListCopyWindowInfo(.optionIncludingWindow, window.id) as? [[String: Any]] ?? []
+                guard let info = infoList.first, (info[kCGWindowIsOnscreen as String] as? Bool) == true,
+                      let bounds = Self.bounds(of: info) else { return nil }
+                var followed = window
+                followed.bounds = bounds
+                followed.frame = Self.cocoa(bounds)
+                return followed
+            }
         }
-        guard let id = trackedWindowID else { publish(next); return }
-        guard let tracked = next.taskWindows.first(where: { $0.id == id }) else {
-            // Window closed/minimised/moved to another Space: rescan to pick another.
-            next.windowFrame = nil
+
+        next.taskWindows = updateList(next.taskWindows)
+        next.claudeTaskWindows = updateList(next.claudeTaskWindows)
+
+        var needsRescan = false
+        if let id = trackedWindowID {
+            if let tracked = next.taskWindows.first(where: { $0.id == id }) {
+                next.windowFrame = tracked.frame
+            } else {
+                next.windowFrame = nil
+                needsRescan = true
+            }
+        }
+        if let claudeID = trackedClaudeWindowID {
+            if let tracked = next.claudeTaskWindows.first(where: { $0.id == claudeID }) {
+                next.claudeWindowFrame = tracked.frame
+            } else {
+                next.claudeWindowFrame = nil
+                needsRescan = true
+            }
+        }
+
+        if needsRescan {
             publish(next)
             fullScan()
             return
         }
-        next.windowFrame = tracked.frame
+
         next.agentFlowPanelFrames = agentFlowPanelWindowIDs.compactMap { id in
             let infos = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]] ?? []
             guard let info = infos.first,

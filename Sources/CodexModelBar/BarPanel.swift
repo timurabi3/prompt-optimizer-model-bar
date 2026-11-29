@@ -61,6 +61,10 @@ final class BarView: NSVisualEffectView {
     var onSelectEffort: ((String) -> Void)?
     /// Ethan's single speed button cycles through Codex's available speeds.
     var onCycleSpeed: (() -> Void)?
+    /// Called when Recommend Model is clicked (passes anchor view for popover placement).
+    var onRecommendModel: ((NSView) -> Void)?
+    /// Called when Optimize Prompt is clicked (passes anchor view for popover placement).
+    var onOptimizePrompt: ((NSView) -> Void)?
     /// Called when the status text is clicked (used for "Allow Accessibility access").
     var onStatusClick: (() -> Void)?
     /// Repositions the panel when the visible model list changes its required size.
@@ -77,6 +81,9 @@ final class BarView: NSVisualEffectView {
     private let separator = NSBox()
     private let speedSeparator = NSBox()
     private let speedButton = NSButton()
+    private let advisorSeparator = NSBox()
+    private let recommendButton = AdvisorActionButton(title: "Recommend Model", symbolName: "sparkles")
+    private let optimizeButton = AdvisorActionButton(title: "Optimize Prompt", symbolName: "wand.and.stars")
     private let statusButton = NSButton(title: "", target: nil, action: nil)
     private let statusPanel = BarPanel() // Ethan rejected messages replacing the reasoning slider; reuse the nonactivating panel for a separate notice (task 01a0d315-7d5e-7be0-bc08-80626ca0729b).
     private var buttons: [String: ModelButton] = [:]
@@ -90,6 +97,9 @@ final class BarView: NSVisualEffectView {
     private var busyReasoning = false
     private var busyModelID: String?
     private var busySpeed = false
+    private var busyRecommend = false
+    private var busyOptimize = false
+    private var showSpeedControl = true
     private var currentSpeed: ResponseSpeed? // Best-effort speed of the focused chat; nil when Codex's model button was not read.
     var displayedSpeed: ResponseSpeed? { currentSpeed }
     private var statusHideWork: DispatchWorkItem?
@@ -118,6 +128,17 @@ final class BarView: NSVisualEffectView {
         speedButton.setAccessibilityLabel("Cycle speed")
         speedButton.image = Self.speedImage(for: .standard, filled: false)
         addSubview(speedButton)
+
+        advisorSeparator.boxType = .separator
+        addSubview(advisorSeparator)
+        recommendButton.target = self
+        recommendButton.action = #selector(recommendClicked(_:))
+        recommendButton.toolTip = "Analyze draft prompt with Gemini and recommend the best model & reasoning effort"
+        addSubview(recommendButton)
+        optimizeButton.target = self
+        optimizeButton.action = #selector(optimizeClicked(_:))
+        optimizeButton.toolTip = "Optimize draft prompt with Gemini for clarity and token efficiency"
+        addSubview(optimizeButton)
 
         reasoningLabel.font = .systemFont(ofSize: 11, weight: .medium)
         reasoningLabel.textColor = .secondaryLabelColor
@@ -176,12 +197,19 @@ final class BarView: NSVisualEffectView {
 
     /// Model selection, reasoning previews and status messages never change the natural width.
     var preferredWidth: CGFloat {
-        return modelWidths.reduce(0, +) + CGFloat(max(models.count - 1, 0)) * modelSpacing
-            + sectionSpacing + naturalReasoningWidth + speedWidth + 16
+        let modelsTotal = modelWidths.reduce(0, +) + CGFloat(max(models.count - 1, 0)) * modelSpacing
+        let speedTotal = showSpeedControl ? speedWidth : 0
+        return modelsTotal
+            + sectionSpacing + naturalReasoningWidth + speedTotal + advisorWidth + 16
     }
 
     var preferredSize: CGSize {
-        let minimumWidth = max(modelWidths.max() ?? 0, max(reasoningLabelWidth, sliderWidth)) + 16
+        let minimumWidth = max(
+            modelWidths.max() ?? 0,
+            max(reasoningLabelWidth, sliderWidth),
+            recommendButton.intrinsicContentSize.width,
+            optimizeButton.intrinsicContentSize.width
+        ) + 16
         let width = min(preferredWidth, max(minimumWidth, availableWidth ?? preferredWidth)) // Keep controls readable; placement rejects clear regions narrower than this minimum and tries another side.
         return controlLayout(width: width).size
     }
@@ -196,9 +224,16 @@ final class BarView: NSVisualEffectView {
 
     private var speedWidth: CGFloat { sectionSpacing * 2 + 1 + 24 }
 
+    private var advisorWidth: CGFloat {
+        sectionSpacing * 2 + 1
+            + recommendButton.intrinsicContentSize.width
+            + modelSpacing
+            + optimizeButton.intrinsicContentSize.width
+    }
+
     private struct ControlLayout {
         let size: CGSize
-        let frames: [CGRect] // Models in display order, followed by the reasoning group and the single speed button.
+        let frames: [CGRect] // Models in display order, reasoning, optional speed, Recommend Model, Optimize Prompt.
         let separators: [CGRect?]
     }
 
@@ -209,15 +244,24 @@ final class BarView: NSVisualEffectView {
         let reasoningSize = reasoningFits
             ? CGSize(width: reasoningLabelWidth + sectionSpacing + sliderWidth, height: 26)
             : CGSize(width: max(reasoningLabelWidth, sliderWidth), height: 44)
-        let sizes = modelWidths.map { CGSize(width: $0, height: 22) }
-            + [reasoningSize, CGSize(width: 24, height: 22)]
+        var sizes = modelWidths.map { CGSize(width: $0, height: 22) } + [reasoningSize]
+        if showSpeedControl {
+            sizes.append(CGSize(width: 24, height: 22))
+        }
+        sizes.append(recommendButton.intrinsicContentSize)
+        sizes.append(optimizeButton.intrinsicContentSize)
+
+        let reasoningIndex = models.count
+        let speedIndex = showSpeedControl ? models.count + 1 : nil
+        let recommendIndex = models.count + (showSpeedControl ? 2 : 1)
+
         var rows: [[Int]] = [[]]
         var rowHeights: [CGFloat] = [0]
         var frames: [CGRect] = []
         var separators: [CGRect?] = []
         var x: CGFloat = 8
         for (index, size) in sizes.enumerated() {
-            let isSection = index >= models.count
+            let isSection = index == reasoningIndex || index == speedIndex || index == recommendIndex
             var gap: CGFloat = x == 8 ? 0 : (isSection ? sectionSpacing * 2 + 1 : modelSpacing)
             if x + gap + size.width > width - 8 && x > 8 {
                 rows.append([])
@@ -247,11 +291,28 @@ final class BarView: NSVisualEffectView {
         super.layout()
         let layout = controlLayout(width: bounds.width)
         for (index, model) in models.enumerated() { buttons[model.id]?.frame = layout.frames[index] }
-        for (view, index) in [(separator, models.count), (speedSeparator, models.count + 1)] {
-            view.isHidden = layout.separators[index] == nil
-            if let frame = layout.separators[index] { view.frame = frame }
+        let reasoningIndex = models.count
+        let speedIndex = showSpeedControl ? models.count + 1 : nil
+        let recommendIndex = models.count + (showSpeedControl ? 2 : 1)
+        let optimizeIndex = recommendIndex + 1
+
+        separator.isHidden = layout.separators[reasoningIndex] == nil
+        if let frame = layout.separators[reasoningIndex] { separator.frame = frame }
+
+        if let speedIndex {
+            speedButton.isHidden = false
+            speedSeparator.isHidden = layout.separators[speedIndex] == nil
+            if let frame = layout.separators[speedIndex] { speedSeparator.frame = frame }
+            speedButton.frame = layout.frames[speedIndex]
+        } else {
+            speedButton.isHidden = true
+            speedSeparator.isHidden = true
         }
-        let reasoningFrame = layout.frames[models.count]
+
+        advisorSeparator.isHidden = layout.separators[recommendIndex] == nil
+        if let frame = layout.separators[recommendIndex] { advisorSeparator.frame = frame }
+
+        let reasoningFrame = layout.frames[reasoningIndex]
         let stackedReasoning = reasoningFrame.height > 26
         reasoningLabel.alignment = .left
         reasoningLabel.frame = CGRect(x: reasoningFrame.minX,
@@ -259,8 +320,8 @@ final class BarView: NSVisualEffectView {
                                       width: reasoningLabelWidth, height: 16)
         reasoningSlider.frame = CGRect(x: stackedReasoning ? reasoningFrame.minX : reasoningLabel.frame.maxX + sectionSpacing,
                                        y: reasoningFrame.minY, width: sliderWidth, height: stackedReasoning ? 24 : 26)
-        let speedsFrame = layout.frames[models.count + 1]
-        speedButton.frame = speedsFrame
+        recommendButton.frame = layout.frames[recommendIndex]
+        optimizeButton.frame = layout.frames[optimizeIndex]
         placeStatus()
     }
 
@@ -365,6 +426,20 @@ final class BarView: NSVisualEffectView {
         refreshButtonStates()
     }
 
+    func setHostApp(_ host: TargetHostApp) {
+        let shouldShowSpeed = (host == .codex)
+        guard shouldShowSpeed != showSpeedControl else { return }
+        showSpeedControl = shouldShowSpeed
+        needsLayout = true
+        onSizeChange?()
+    }
+
+    func setBusyAdvisor(recommend: Bool, optimize: Bool) {
+        busyRecommend = recommend
+        busyOptimize = optimize
+        refreshButtonStates()
+    }
+
     func cancelReasoningPreview() {
         previewEffort = nil
         if reasoningSlider.isTrackingPointer { dragWasInvalidated = true }
@@ -380,6 +455,8 @@ final class BarView: NSVisualEffectView {
         speedButton.image = Self.speedImage(for: currentSpeed ?? .standard, filled: currentSpeed != nil)
         speedButton.contentTintColor = currentSpeed == .fast || currentSpeed == .ultrafast ? .controlAccentColor : .labelColor
         speedButton.setAccessibilityValue(currentSpeed?.rawValue)
+        recommendButton.visualState = busyRecommend ? .busy : .normal
+        optimizeButton.visualState = busyOptimize ? .busy : .normal
     }
 
     private func refreshReasoningControl() {
@@ -438,6 +515,14 @@ final class BarView: NSVisualEffectView {
 
     @objc private func speedClicked(_ sender: NSButton) {
         onCycleSpeed?()
+    }
+
+    @objc private func recommendClicked(_ sender: NSButton) {
+        onRecommendModel?(sender)
+    }
+
+    @objc private func optimizeClicked(_ sender: NSButton) {
+        onOptimizePrompt?(sender)
     }
 
     private static func speedImage(for speed: ResponseSpeed, filled: Bool) -> NSImage {
@@ -601,6 +686,78 @@ final class ModelButton: NSButton {
         attributedTitle = NSAttributedString(string: model.displayName, attributes: [
             .foregroundColor: textColor,
             .font: NSFont.systemFont(ofSize: 12, weight: weight),
+        ])
+    }
+}
+
+/// Compact toolbar pill button for Recommend Model / Optimize Prompt.
+final class AdvisorActionButton: NSButton {
+    enum VisualState { case normal, busy }
+
+    private let buttonTitle: String
+    private let symbolName: String
+    private let fixedWidth: CGFloat
+    var visualState: VisualState = .normal { didSet { updateAppearance() } }
+    private var hovering = false { didSet { updateAppearance() } }
+
+    init(title: String, symbolName: String) {
+        self.buttonTitle = title
+        self.symbolName = symbolName
+        let textWidth = ceil((title as NSString).size(withAttributes: [
+            .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
+        ]).width)
+        self.fixedWidth = min(156, textWidth + 30)
+        super.init(frame: .zero)
+        isBordered = false
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        imagePosition = .imageLeading
+        imageScaling = .scaleProportionallyDown
+        setAccessibilityLabel(title)
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        (cell as? NSButtonCell)?.lineBreakMode = .byTruncatingTail
+        updateAppearance()
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: fixedWidth, height: 22)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    private func updateAppearance() {
+        let accent = NSColor.controlAccentColor
+        let background: NSColor
+        let textColor: NSColor
+        let weight: NSFont.Weight
+        switch visualState {
+        case .busy:
+            background = accent.withAlphaComponent(0.32)
+            textColor = accent
+            weight = .semibold
+        case .normal:
+            background = hovering ? accent.withAlphaComponent(0.18) : NSColor.labelColor.withAlphaComponent(0.06)
+            textColor = .labelColor
+            weight = .medium
+        }
+        layer?.backgroundColor = background.cgColor
+        if let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) {
+            let config = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .medium)
+            image = symbol.withSymbolConfiguration(config)
+            contentTintColor = visualState == .busy ? accent : .controlAccentColor
+        }
+        attributedTitle = NSAttributedString(string: buttonTitle, attributes: [
+            .foregroundColor: textColor,
+            .font: NSFont.systemFont(ofSize: 11.5, weight: weight),
         ])
     }
 }

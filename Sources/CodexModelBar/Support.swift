@@ -9,6 +9,9 @@ enum AppInfo {
     /// "ChatGPT.app" but keeps the historical `com.openai.codex` identifier.
     static let codexBundleID = "com.openai.codex"
 
+    /// Bundle identifier of the official Claude Desktop app (hosting Claude Code).
+    static let claudeBundleID = TargetHostApp.claudeDesktop.bundleID
+
     static let agentFlowBundleID = "com.ethansk.VoiceInkPlusPlus" // Agent Flow retains its earlier VoiceInk++ bundle identity.
 
     /// Our own marketing version, read from Info.plist when running as an app
