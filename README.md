@@ -92,7 +92,7 @@ Configure **Model Evaluation** (`Recommend Model`) and **Prompt Optimization** (
 
 | Provider | Default Evaluation / Optimization Picks | Live Model Discovery | Credential Storage |
 | :--- | :--- | :--- | :--- |
-| **Google Gemini** | `gemini-3.8-flash` / `gemini-4-neon` *(CLI `agy acp`, Local Proxy, or API)* | Proxies + `agy models` | Optional Keychain (`gemini_api_key`) |
+| **Google Gemini** | `gemini-4-neon` (High) / `gemini-4-neon` (XHigh) *(CLI `agy acp`, Local Proxy, or API)* | Proxies + `agy models` | Optional Keychain (`gemini_api_key`) |
 | **OpenAI** | `gpt-4.1-mini` / `gpt-4.1` *(also supports `o3`, `o4-mini`, `gpt-5` reasoning effort)* | `GET /v1/models` | macOS Keychain (`openai_api_key`) |
 | **Anthropic Claude** | `claude-haiku-4-5` / `claude-sonnet-4-6` *(`claude-opus-4-6`, Messages API)* | `GET /v1/models` | macOS Keychain (`anthropic_api_key`) |
 | **OpenRouter** | `google/gemini-2.5-flash` / `anthropic/claude-sonnet-4.5` | `GET /v1/models` | macOS Keychain (`openrouter_api_key`) |
@@ -140,12 +140,14 @@ Tests/
 ```
 
 ### Right-Click Toolbar Menu
+
 - **Models** — toggle optional/legacy model buttons per app (`Hydrogen`, `GPT-OSS 120B`, etc.)
 - **Appearance** — `Auto (Match App)`, `Light`, or `Dark`
 - **Advisor & Provider Settings…** — pick separate providers (**Gemini**, **OpenAI**, **Anthropic**, **OpenRouter**, **DeepSeek**, **Ollama**, or **Custom OpenAI-Compatible**), models, reasoning levels, and API keys for **Model Evaluation** vs. **Prompt Optimization**
 - **Open at Login** / **Refresh** / **Quit**
 
 ### Privacy & Diagnostics
+
 - **Zero prompt or secret logging:** Diagnostics live locally at `~/Library/Logs/Codex Model Bar/diagnostic.log` (rotating `2 MiB` cap) and record only counts, latencies, host theme polarity, and failure reasons — never prompt text, conversation snippets, or keys.
 - **UserDefaults + Application Support only for non-secrets:** Hidden model toggles live in macOS preferences; editable model benchmarks & pricing live in `~/Library/Application Support/Codex Model Bar/model-database.json` (`schemaVersion: 3`).
 - **Credentials in Keychain:** Optional API keys stay strictly inside macOS **Keychain** (`SecItemAdd` / `SecItemCopyMatching`).

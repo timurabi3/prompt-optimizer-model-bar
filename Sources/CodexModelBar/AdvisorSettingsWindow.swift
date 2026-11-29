@@ -337,6 +337,10 @@ final class AdvisorSettingsWindowController: NSWindowController {
         populateModelList(for: controls, extraDiscovered: discoveredModelsForProvider(newProvider))
         if shouldSwapModel {
             controls.modelCombo.stringValue = controls.defaultModelForSection
+            if newProvider == .gemini {
+                let defaultLevel: GeminiReasoningLevel = controls.section == .evaluation ? .high : .xhigh
+                controls.effortControl.selectedSegment = GeminiReasoningLevel.allCases.firstIndex(of: defaultLevel) ?? 2
+            }
         }
 
         let currentEndpoint = controls.endpointField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -386,7 +390,7 @@ final class AdvisorSettingsWindowController: NSWindowController {
         let trimmedModel = controls.modelCombo.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedModel = trimmedModel.isEmpty ? controls.defaultModelForSection : trimmedModel
         let trimmedEndpoint = controls.endpointField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let timeout: Double = controls.section == .evaluation ? 45 : 120
+        let timeout: Double = controls.section == .evaluation ? 90 : 120
         return GeminiTaskConfiguration(
             provider: controls.provider,
             transport: GeminiTransportKind(rawValue: transportRaw) ?? .auto,

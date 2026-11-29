@@ -44,8 +44,8 @@ final class AdvisorLiveE2ETests: XCTestCase {
             """
         )
 
-        let simpleRec = try awaitRecommend(service: service, snapshot: simpleSnapshot, liveModels: codexModels, timeout: 40)
-        let complexRec = try awaitRecommend(service: service, snapshot: complexSnapshot, liveModels: codexModels, timeout: 40)
+        let simpleRec = try awaitRecommend(service: service, snapshot: simpleSnapshot, liveModels: codexModels, timeout: 90)
+        let complexRec = try awaitRecommend(service: service, snapshot: complexSnapshot, liveModels: codexModels, timeout: 90)
 
         print(String(
             format: "[E2E-EVAL-SIMPLE] model=%@ effort=%@ complexity=%d/10 confidence=%@ by=%@ latency=%.2fs explanation=%@",
