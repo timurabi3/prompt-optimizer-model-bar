@@ -197,6 +197,12 @@ final class AdvisorIntegrationTests: XCTestCase {
         coordinator.showOptimizationResult(opt, snapshot: snap, anchor: nil)
         XCTAssertEqual(coordinator.activeMode, .optimization)
         XCTAssertTrue(coordinator.isVisible)
+        XCTAssertEqual(coordinator.primaryActionButtonTitleForTesting, "Apply to Codex")
+
+        let claudeSnap = PromptSnapshot(host: .claudeDesktop, promptText: "Change port", currentModelID: "claude-sonnet-5-5", currentEffort: "xhigh")
+        coordinator.showOptimizationResult(opt, snapshot: claudeSnap, anchor: nil)
+        XCTAssertEqual(coordinator.activeMode, .optimization)
+        XCTAssertEqual(coordinator.primaryActionButtonTitleForTesting, "Apply to Claude Code")
 
         coordinator.close()
         XCTAssertFalse(coordinator.isVisible)
