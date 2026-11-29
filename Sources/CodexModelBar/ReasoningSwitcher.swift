@@ -78,7 +78,8 @@ final class ReasoningSwitcher {
             }
             admitted = true
             guard !Keyboard.userInteracted(since: requestedAt) else { finish(.cancelledForTyping); return }
-            guard let shortcuts = CodexShortcuts.reasoning() else {
+            let shortcuts = CodexShortcuts.reasoning()
+            if request.isRelative && shortcuts == nil {
                 finish(.failed("Set reasoning shortcuts in Codex"))
                 return
             }
@@ -128,6 +129,10 @@ final class ReasoningSwitcher {
                 }
                 if from == to { finish(.changed(CurrentSelection(modelID: model.id, effort: current))); return } // A slider click still focuses the intended input when its effort is already selected.
                 steps = abs(to - from); ascending = to > from
+            }
+            guard let shortcuts else {
+                finish(.failed("Set reasoning shortcuts in Codex"))
+                return
             }
             let shortcut = ascending ? shortcuts.increase : shortcuts.decrease
             for step in 0..<steps {

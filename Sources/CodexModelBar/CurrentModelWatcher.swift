@@ -11,6 +11,7 @@ final class CurrentModelWatcher {
     var onFocusedWindowChange: (() -> Void)?
 
     private var pid: pid_t?
+    private var host: TargetHostApp = .codex
     private var models: [CodexModel] = []
     private var timer: Timer?
     private var observer: AXObserver?
@@ -45,15 +46,17 @@ final class CurrentModelWatcher {
         removeObserver()
     }
 
-    func update(pid: pid_t?, models: [CodexModel]) {
+    func update(pid: pid_t?, host: TargetHostApp = .codex, models: [CodexModel]) {
         let pidChanged = pid != self.pid
+        let hostChanged = host != self.host
         let modelsChanged = models != self.models
-        guard pidChanged || modelsChanged else { return }
+        guard pidChanged || hostChanged || modelsChanged else { return }
         self.pid = pid
+        self.host = host
         self.models = models
         revision += 1
         missingSince = nil
-        if pidChanged {
+        if pidChanged || hostChanged {
             voiceReadback = nil
             lastReported = nil
             timer?.invalidate()
@@ -140,6 +143,7 @@ final class CurrentModelWatcher {
         inFlight = true
         let requestRevision = revision
         let models = self.models
+        let host = self.host
         let voiceReadback = self.voiceReadback
         AX.queue.async { [weak self] in
             guard let self else { return }
@@ -157,26 +161,36 @@ final class CurrentModelWatcher {
                 }
                 if let window = AX.focusedWindow(pid: pid) {
                     windowBounds = CodexWindowTracker.axFrame(window) // Read beside the selection, so a reading still reaches the right bar if focus moves before it is delivered.
-                    let located = CodexUI.Cache.current(window: window, models: models, forceRefresh: force,
-                                                        yieldsToActions: true) // Toolbar and Agentic Mouse actions must not wait behind this background walk.
-                    let read = CurrentModelMatcher.selection(
-                        forButtonTitle: located.modelButton.map(AX.title) ?? "", among: models)
-                    let speedIcon = located.modelButton.map(CodexUI.showsSpeedIcon)
-                    let verifiedSpeed: ResponseSpeed? = voiceReadback.flatMap { verified in
-                        guard speedIcon != nil, speedIcon == verified.model.speedIconVisible,
-                              read.modelID == verified.model.modelID,
-                              read.effort == verified.model.effort, AX.title(window) == verified.title,
-                              let composer = located.composer, CFEqual(composer, verified.composer)
-                        else { return nil }
-                        // Fast and Standard can share an invisible icon. Native
-                        // interaction can invalidate either without changing it.
-                        guard verified.speed == .ultrafast || !Keyboard.userInteracted(since: verified.confirmedAt)
-                        else { return nil }
-                        return verified.speed
+                    switch host {
+                    case .codex:
+                        let located = CodexUI.Cache.current(window: window, models: models, forceRefresh: force,
+                                                            yieldsToActions: true) // Toolbar and Agentic Mouse actions must not wait behind this background walk.
+                        let read = CurrentModelMatcher.selection(
+                            forButtonTitle: located.modelButton.map(AX.title) ?? "", among: models)
+                        let speedIcon = located.modelButton.map(CodexUI.showsSpeedIcon)
+                        let verifiedSpeed: ResponseSpeed? = voiceReadback.flatMap { verified in
+                            guard speedIcon != nil, speedIcon == verified.model.speedIconVisible,
+                                  read.modelID == verified.model.modelID,
+                                  read.effort == verified.model.effort, AX.title(window) == verified.title,
+                                  let composer = located.composer, CFEqual(composer, verified.composer)
+                            else { return nil }
+                            // Fast and Standard can share an invisible icon. Native
+                            // interaction can invalidate either without changing it.
+                            guard verified.speed == .ultrafast || !Keyboard.userInteracted(since: verified.confirmedAt)
+                            else { return nil }
+                            return verified.speed
+                        }
+                        selection = CurrentSelection(modelID: read.modelID, effort: read.effort,
+                                                     speedIconVisible: speedIcon, savedSpeed: self.savedCodexSpeed(),
+                                                     verifiedVoiceSpeed: verifiedSpeed)
+                    case .claudeDesktop:
+                        if ClaudeDesktopUI.isClaudeCodeWindow(window) {
+                            let read = ClaudeDesktopUI.readSelection(in: window, models: models)
+                            selection = CurrentSelection(modelID: read.modelID, effort: read.effort)
+                        } else {
+                            selection = nil
+                        }
                     }
-                    selection = CurrentSelection(modelID: read.modelID, effort: read.effort,
-                                                 speedIconVisible: speedIcon, savedSpeed: self.savedCodexSpeed(),
-                                                 verifiedVoiceSpeed: verifiedSpeed)
                 } else {
                     selection = nil
                 }

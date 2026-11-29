@@ -62,6 +62,8 @@ final class AppSetup {
         } catch { Log.info("setup shortcuts unchanged: \(error.localizedDescription)") }
 
         // Network/package work never blocks the toolbar, its input queue or Voice.
+        // Only run the external Codex-Claude bridge installer when explicitly opted in.
+        guard UserDefaults.standard.bool(forKey: "enableAutomaticCodexClaudeBridgeSetup") else { return }
         DispatchQueue.global(qos: .utility).async {
             guard let script = Bundle.main.url(forResource: "setup-claude", withExtension: "sh") else { return }
             let process = Process()
