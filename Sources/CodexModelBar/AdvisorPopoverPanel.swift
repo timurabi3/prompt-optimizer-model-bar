@@ -113,6 +113,10 @@ final class AdvisorPopoverCoordinator {
 
     var isVisible: Bool { panel?.isVisible == true }
 
+    var primaryActionButtonTitleForTesting: String? {
+        activeMode == .optimization ? replaceButton?.title : applyButton?.title
+    }
+
     func close() {
         onCancelRequest?()
         panel?.orderOut(nil)
@@ -387,9 +391,11 @@ final class AdvisorPopoverCoordinator {
             let deltaInfo = "Draft: \(result.originalPrompt.count) → \(result.optimizedPrompt.count) chars · \(result.optimizedByModel) · \(String(format: "%.1fs", result.latencySeconds))"
             let metaLabel = makeLabel(deltaInfo, size: 10.5, color: .tertiaryLabelColor)
 
-            let replaceBtn = makeButton(title: "Replace Draft", style: .primary) { [weak self] in
+            let applyTitle = applyDraftTitle(for: snapshot.host)
+            let replaceBtn = makeButton(title: applyTitle, style: .primary) { [weak self] in
                 self?.triggerReplaceDraft(force: false)
             }
+            replaceBtn.toolTip = "Replace the unsent draft in \(snapshot.host.displayName) without submitting"
             self.replaceButton = replaceBtn
 
             let restoreBtn = makeButton(title: "Restore Original", style: .secondary) { [weak self] in
@@ -399,7 +405,7 @@ final class AdvisorPopoverCoordinator {
                     switch outcome {
                     case .replaced:
                         self.hasReplacedCurrentDraft = false
-                        self.replaceButton?.title = "Replace Draft"
+                        self.replaceButton?.title = self.applyDraftTitle(for: snap.host)
                         self.replaceButton?.isEnabled = true
                         self.restoreButton?.isHidden = true
                         self.warningLabel?.isHidden = true
@@ -458,14 +464,19 @@ final class AdvisorPopoverCoordinator {
         }
     }
 
+    private func applyDraftTitle(for host: TargetHostApp) -> String {
+        "Apply to \(host.shortLabel)"
+    }
+
     private func triggerReplaceDraft(force: Bool) {
         guard let snap = currentSnapshot else { return }
         let editedText = editorTextView?.string ?? currentOptimization?.optimizedPrompt ?? ""
         guard !editedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         replaceButton?.isEnabled = false
-        replaceButton?.title = "Replacing…"
+        replaceButton?.title = "Applying…"
         warningLabel?.isHidden = true
 
+        let applyTitle = applyDraftTitle(for: snap.host)
         let forceReplace = force || (replaceButton?.tag == 1)
         onReplaceDraft?(editedText, snap, forceReplace) { [weak self] result in
             guard let self else { return }
@@ -473,24 +484,25 @@ final class AdvisorPopoverCoordinator {
             case .replaced:
                 self.hasReplacedCurrentDraft = true
                 self.replaceButton?.tag = 0
-                self.replaceButton?.title = "Draft Replaced ✓"
+                self.replaceButton?.title = "Applied to \(snap.host.shortLabel) ✓"
                 self.replaceButton?.isEnabled = false
                 self.restoreButton?.isHidden = false
                 self.restoreButton?.isEnabled = true
                 self.warningLabel?.isHidden = true
             case .draftChanged:
+                let overwriteTitle = "Overwrite in \(snap.host.shortLabel)"
                 self.replaceButton?.tag = 1
-                self.replaceButton?.title = "Overwrite Draft"
+                self.replaceButton?.title = overwriteTitle
                 self.replaceButton?.isEnabled = true
-                self.warningLabel?.stringValue = "The prompt in the composer was modified since optimization started. Click 'Overwrite Draft' to replace anyway."
+                self.warningLabel?.stringValue = "The prompt in the composer was modified since optimization started. Click '\(overwriteTitle)' to replace anyway."
                 self.warningLabel?.isHidden = false
             case .cancelledForTyping:
-                self.replaceButton?.title = "Replace Draft"
+                self.replaceButton?.title = applyTitle
                 self.replaceButton?.isEnabled = true
-                self.warningLabel?.stringValue = "Replacement paused while typing was active. Click Replace Draft when ready."
+                self.warningLabel?.stringValue = "Replacement paused while typing was active. Click '\(applyTitle)' when ready."
                 self.warningLabel?.isHidden = false
             case .failed(let msg):
-                self.replaceButton?.title = "Replace Draft"
+                self.replaceButton?.title = applyTitle
                 self.replaceButton?.isEnabled = true
                 self.warningLabel?.stringValue = msg
                 self.warningLabel?.isHidden = false
@@ -700,18 +712,86 @@ final class AdvisorPopoverCoordinator {
     private enum ButtonStyle { case primary, secondary }
 
     private func makeButton(title: String, style: ButtonStyle, action: @escaping () -> Void) -> NSButton {
-        let btn = NSButton(title: title, target: nil, action: nil)
-        btn.bezelStyle = .rounded
-        btn.controlSize = .regular
-        if style == .primary {
-            btn.keyEquivalent = ""
-            btn.bezelColor = .controlAccentColor
+        let btn: NSButton
+        switch style {
+        case .primary:
+            let primary = PrimaryPopoverButton(title: title, target: nil, action: nil)
+            primary.setContentHuggingPriority(.required, for: .horizontal)
+            primary.setContentCompressionResistancePriority(.required, for: .horizontal)
+            btn = primary
+        case .secondary:
+            let secondary = NSButton(title: title, target: nil, action: nil)
+            secondary.bezelStyle = .rounded
+            secondary.controlSize = .regular
+            btn = secondary
         }
         let wrapper = ActionClosure(action)
         btn.target = wrapper
         btn.action = #selector(ActionClosure.invoke)
         objc_setAssociatedObject(btn, &ActionClosure.assocKey, wrapper, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         return btn
+    }
+}
+
+/// Prominent accent-filled CTA button that stays clearly highlighted inside non-activating floating panels.
+private final class PrimaryPopoverButton: NSButton {
+    override var title: String {
+        didSet { updateAppearance() }
+    }
+
+    override var isEnabled: Bool {
+        didSet { updateAppearance() }
+    }
+
+    override var isHighlighted: Bool {
+        didSet { updateAppearance() }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        configure()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configure()
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let base = super.intrinsicContentSize
+        return NSSize(width: base.width + 22, height: max(26, base.height + 6))
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    private func configure() {
+        isBordered = false
+        wantsLayer = true
+        font = .systemFont(ofSize: 12.5, weight: .semibold)
+        keyEquivalent = ""
+        layer?.cornerRadius = 6
+        updateAppearance()
+    }
+
+    private func updateAppearance() {
+        let accent = NSColor.controlAccentColor
+        let alpha: CGFloat = !isEnabled ? 0.45 : (isHighlighted ? 0.78 : 1.0)
+        layer?.backgroundColor = accent.withAlphaComponent(alpha).cgColor
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        attributedTitle = NSAttributedString(
+            string: title,
+            attributes: [
+                .foregroundColor: NSColor.white.withAlphaComponent(isEnabled ? 1.0 : 0.85),
+                .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
+                .paragraphStyle: paragraph,
+            ]
+        )
+        invalidateIntrinsicContentSize()
     }
 }
 
