@@ -565,6 +565,57 @@ final class AdvisorPopoverCoordinator {
         }
     }
 
+    func showAccessibilityGuide(
+        anchor: NSView?,
+        host: TargetHostApp,
+        onOpenSettings: @escaping () -> Void,
+        onRestartApp: @escaping () -> Void
+    ) {
+        presentPanel(mode: .recommendation, allowsKeyFocus: false, anchor: anchor, size: CGSize(width: 440, height: 235)) { root in
+            let header = makeHeader(
+                title: "Accessibility Access Required",
+                symbolName: "lock.shield",
+                hostLabel: host.shortLabel
+            )
+            let body = makeLabel(
+                "Enable Codex Model Bar.app in System Settings → Privacy & Security → Device Control and Data Access (or Accessibility) so the toolbar can read drafts and switch models.\n\nAlready enabled? After an app update or signature change, macOS keeps the previous signature cached. Select Codex Model Bar.app, click – to remove the stale entry, click + to add it again, then click Restart App.",
+                size: 12,
+                color: .labelColor,
+                wraps: true
+            )
+            body.isSelectable = true
+
+            let openBtn = makeButton(title: "Open Privacy Settings", style: .primary) {
+                onOpenSettings()
+            }
+            let restartBtn = makeButton(title: "Restart App", style: .secondary) {
+                onRestartApp()
+            }
+            let closeBtn = makeButton(title: "Close", style: .secondary) { [weak self] in
+                self?.close()
+            }
+            let actions = NSStackView(views: [openBtn, restartBtn, NSView(), closeBtn])
+            actions.orientation = .horizontal
+            actions.spacing = 8
+
+            let stack = NSStackView(views: [header, body, actions])
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 12
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
+                stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+                stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+                stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
+                header.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                body.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                actions.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            ])
+        }
+    }
+
     // MARK: - Presentation & UI Helpers
 
     private func presentPanel(

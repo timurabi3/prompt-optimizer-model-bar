@@ -484,14 +484,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     // MARK: - Accessibility permission
 
     private var lastTrusted: Bool?
+    private var hasPromptedForTrustThisLaunch = false
 
     private func updateTrustStatus(prompt: Bool) {
         let trusted = AX.isTrusted
-        if !trusted && prompt { AX.requestTrust() }
+        if !trusted && prompt && !hasPromptedForTrustThisLaunch {
+            hasPromptedForTrustThisLaunch = true
+            AX.requestTrust()
+        }
         guard trusted != lastTrusted else { return }
         lastTrusted = trusted
         if trusted {
             barViews.forEach { $0.showStatus(nil) }
+            tracker.fullScan()
             watcher.refreshSoon()
         } else {
             barViews.forEach(showAccessibilityStatus(on:))
@@ -504,10 +509,34 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     private func statusClicked() {
         guard !AX.isTrusted else { return }
-        // Opens System Settings › Privacy & Security › Accessibility.
+        presentAccessibilityHelp(anchor: actingBar(for: nil))
+    }
+
+    private func openAccessibilitySettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    private func relaunchApp() {
+        let bundleURL = Bundle.main.bundleURL
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, _ in
+            DispatchQueue.main.async {
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    private func presentAccessibilityHelp(anchor: NSView?) {
+        updateTrustStatus(prompt: true)
+        advisorPopover.showAccessibilityGuide(
+            anchor: anchor,
+            host: tracker.snapshot.activeHost,
+            onOpenSettings: { [weak self] in self?.openAccessibilitySettings() },
+            onRestartApp: { [weak self] in self?.relaunchApp() }
+        )
     }
 
     // MARK: - Right-click menu
@@ -643,15 +672,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private func startRecommendModel(from windowID: CGWindowID?, anchor: NSView?) {
         let host = tracker.snapshot.activeHost
         guard AX.isTrusted else {
-            updateTrustStatus(prompt: true)
-            advisorPopover.showMessage(
-                mode: .recommendation,
-                title: "Accessibility Required",
-                message: "Grant Accessibility access in System Settings → Privacy & Security → Accessibility so Codex Model Bar can read your draft prompt.",
-                host: host,
-                anchor: anchor,
-                allowRetry: false
-            )
+            presentAccessibilityHelp(anchor: anchor)
             return
         }
         guard let app = tracker.runningApp(for: host) else { return }
@@ -724,15 +745,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private func startOptimizePrompt(from windowID: CGWindowID?, anchor: NSView?) {
         let host = tracker.snapshot.activeHost
         guard AX.isTrusted else {
-            updateTrustStatus(prompt: true)
-            advisorPopover.showMessage(
-                mode: .optimization,
-                title: "Accessibility Required",
-                message: "Grant Accessibility access in System Settings → Privacy & Security → Accessibility so Codex Model Bar can read and update your draft prompt.",
-                host: host,
-                anchor: anchor,
-                allowRetry: false
-            )
+            presentAccessibilityHelp(anchor: anchor)
             return
         }
         guard let app = tracker.runningApp(for: host) else { return }
