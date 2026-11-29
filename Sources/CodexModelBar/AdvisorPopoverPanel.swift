@@ -698,7 +698,7 @@ final class AdvisorPopoverCoordinator {
         let gearBtn = NSButton()
         gearBtn.isBordered = false
         gearBtn.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Advisor Settings")
-        gearBtn.toolTip = "Gemini Advisor Settings…"
+        gearBtn.toolTip = "Advisor & Provider Settings…"
         let gearAction = ActionClosure { [weak self] in
             self?.close()
             self?.onOpenSettings?()

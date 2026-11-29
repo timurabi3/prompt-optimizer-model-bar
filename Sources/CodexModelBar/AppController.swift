@@ -649,7 +649,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         refresh.target = self
         menu.addItem(refresh)
 
-        let advisorSettings = NSMenuItem(title: "Gemini Advisor Settings…", action: #selector(openAdvisorSettings), keyEquivalent: ",")
+        let advisorSettings = NSMenuItem(title: "Advisor & Provider Settings…", action: #selector(openAdvisorSettings), keyEquivalent: ",")
         advisorSettings.target = self
         menu.addItem(advisorSettings)
 
@@ -799,7 +799,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         let evalConfig = AdvisorPreferences.evaluationConfig
         advisorPopover.setTheme(themeService.profile(for: host))
         barViews.forEach { $0.setBusyAdvisor(recommend: true, optimize: false) }
-        advisorPopover.showRecommendationLoading(anchor: anchor, host: host, modelName: evalConfig.resolvedModelID)
+        advisorPopover.showRecommendationLoading(
+            anchor: anchor,
+            host: host,
+            modelName: "\(evalConfig.provider.shortName) · \(evalConfig.resolvedModelID)"
+        )
 
         let bounds = windowBounds(for: windowID, host: host)
         let hostModels = modelsForHost(host)
@@ -873,7 +877,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         let optConfig = AdvisorPreferences.optimizationConfig
         advisorPopover.setTheme(themeService.profile(for: host))
         barViews.forEach { $0.setBusyAdvisor(recommend: false, optimize: true) }
-        advisorPopover.showOptimizationLoading(anchor: anchor, host: host, modelName: optConfig.resolvedModelID)
+        advisorPopover.showOptimizationLoading(
+            anchor: anchor,
+            host: host,
+            modelName: "\(optConfig.provider.shortName) · \(optConfig.resolvedModelID)"
+        )
 
         let bounds = windowBounds(for: windowID, host: host)
         let hostModels = modelsForHost(host)

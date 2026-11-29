@@ -226,6 +226,132 @@ final class AdvisorIntegrationTests: XCTestCase {
 
         let geminiResponse = Data(#"{"candidates":[{"content":{"parts":[{"text":"{\"ok\":true}"}]}}]}"#.utf8)
         XCTAssertEqual(try GeminiClient.parseGeminiGenerateContent(data: geminiResponse), "{\"ok\":true}")
+
+        XCTAssertEqual(
+            GeminiClient.anthropicMessagesURL(from: "https://api.anthropic.com/v1")?.absoluteString,
+            "https://api.anthropic.com/v1/messages"
+        )
+        XCTAssertEqual(
+            GeminiClient.anthropicMessagesURL(from: "https://api.anthropic.com")?.absoluteString,
+            "https://api.anthropic.com/v1/messages"
+        )
+        XCTAssertEqual(
+            GeminiClient.ollamaTagsURL(from: "http://127.0.0.1:11434/v1")?.absoluteString,
+            "http://127.0.0.1:11434/api/tags"
+        )
+
+        let anthropicResp = Data(#"{"content":[{"type":"text","text":"{\"recommended_model_id\":\"claude-sonnet-5-5\"}"}]}"#.utf8)
+        XCTAssertEqual(
+            try GeminiClient.parseAnthropicMessagesResponse(data: anthropicResp),
+            "{\"recommended_model_id\":\"claude-sonnet-5-5\"}"
+        )
+
+        let ollamaTagsResp = Data(#"{"models":[{"name":"qwen2.5-coder:7b"},{"name":"llama3.3:70b"}]}"#.utf8)
+        XCTAssertEqual(
+            GeminiClient.parseOllamaTagsResponse(data: ollamaTagsResp),
+            ["qwen2.5-coder:7b", "llama3.3:70b"]
+        )
+
+        let o4Config = GeminiTaskConfiguration(
+            provider: .openai,
+            transport: .auto,
+            model: "o4-mini",
+            reasoningLevel: .xhigh,
+            endpointURL: "https://api.openai.com/v1",
+            timeoutSeconds: 45
+        )
+        let o4Payload = GeminiClient.openAIChatPayload(
+            request: GeminiCompletionRequest(systemPrompt: "sys", userPrompt: "usr", configuration: o4Config, temperature: 0.2),
+            modelID: "o4-mini"
+        )
+        XCTAssertEqual(o4Payload["reasoning_effort"] as? String, "high")
+        XCTAssertNil(o4Payload["temperature"])
+
+        let gpt41Config = GeminiTaskConfiguration(
+            provider: .openai,
+            transport: .auto,
+            model: "gpt-4.1",
+            reasoningLevel: .medium,
+            endpointURL: "https://api.openai.com/v1",
+            timeoutSeconds: 45
+        )
+        let gpt41Payload = GeminiClient.openAIChatPayload(
+            request: GeminiCompletionRequest(systemPrompt: "sys", userPrompt: "usr", configuration: gpt41Config, temperature: 0.2),
+            modelID: "gpt-4.1"
+        )
+        XCTAssertNil(gpt41Payload["reasoning_effort"])
+        XCTAssertEqual(gpt41Payload["temperature"] as? Double, 0.2)
+    }
+
+    func testMultiProviderFailClosedMissingAPIKeyErrors() {
+        let client = GeminiClient(
+            credentialReader: { _ in nil },
+            agyPathProvider: { nil }
+        )
+
+        for provider in [AdvisorProvider.openai, .anthropic, .openrouter, .deepseek] {
+            let exp = expectation(description: "missing-key-\(provider.rawValue)")
+            let config = GeminiTaskConfiguration(
+                provider: provider,
+                transport: .auto,
+                model: provider.defaultEvalModel,
+                reasoningLevel: .medium,
+                endpointURL: provider.defaultEndpoint,
+                timeoutSeconds: 10
+            )
+            let req = GeminiCompletionRequest(systemPrompt: "s", userPrompt: "u", configuration: config)
+            client.complete(req) { result in
+                switch result {
+                case .success:
+                    XCTFail("Expected fail-closed missing API key error for \(provider.rawValue)")
+                case .failure(let error):
+                    guard case GeminiClientError.noAuthorizedProvider = error else {
+                        XCTFail("Expected GeminiClientError.noAuthorizedProvider, got \(error)")
+                        exp.fulfill()
+                        return
+                    }
+                }
+                exp.fulfill()
+            }
+            wait(for: [exp], timeout: 2)
+        }
+    }
+
+    @MainActor func testAdvisorSettingsIndependentProviderSwitching() {
+        _ = NSApplication.shared
+        let client = GeminiClient(credentialReader: { _ in nil }, agyPathProvider: { nil })
+        let controller = AdvisorSettingsWindowController(
+            geminiClient: client,
+            keyReader: { _ in nil },
+            keyWriter: { _, _ in true },
+            keyDeleter: { _ in true }
+        )
+        defer { controller.window?.close() }
+
+        controller.selectProviderForTesting(.anthropic, section: .evaluation)
+        controller.selectProviderForTesting(.openai, section: .optimization)
+
+        let evalCfg = controller.currentEvaluationConfigForTesting
+        let optCfg = controller.currentOptimizationConfigForTesting
+
+        XCTAssertEqual(evalCfg.provider, .anthropic)
+        XCTAssertEqual(evalCfg.model, AdvisorProvider.anthropic.defaultEvalModel)
+        XCTAssertEqual(evalCfg.endpointURL, AdvisorProvider.anthropic.defaultEndpoint)
+        XCTAssertFalse(controller.isTransportEnabledForTesting(section: .evaluation))
+        XCTAssertTrue(controller.modelItemsForTesting(section: .evaluation).contains("claude-sonnet-4-6"))
+
+        XCTAssertEqual(optCfg.provider, .openai)
+        XCTAssertEqual(optCfg.model, AdvisorProvider.openai.defaultOptModel)
+        XCTAssertEqual(optCfg.endpointURL, AdvisorProvider.openai.defaultEndpoint)
+        XCTAssertFalse(controller.isTransportEnabledForTesting(section: .optimization))
+        XCTAssertTrue(controller.modelItemsForTesting(section: .optimization).contains("gpt-4.1"))
+
+        // Switching Evaluation back to Gemini restores transport without touching Optimization.
+        controller.selectProviderForTesting(.gemini, section: .evaluation)
+        XCTAssertTrue(controller.isTransportEnabledForTesting(section: .evaluation))
+        XCTAssertFalse(controller.isTransportEnabledForTesting(section: .optimization))
+        XCTAssertEqual(controller.currentOptimizationConfigForTesting.provider, .openai)
+        XCTAssertEqual(controller.currentOptimizationConfigForTesting.model, AdvisorProvider.openai.defaultOptModel)
     }
 
     @MainActor func testAdvisorPopoverCoordinatorLifecycleStates() {

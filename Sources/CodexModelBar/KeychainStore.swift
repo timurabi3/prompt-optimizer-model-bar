@@ -1,14 +1,43 @@
 import Foundation
 import Security
+import CodexModelBarCore
 
-/// Secure macOS Keychain storage for optional Gemini API keys and proxy bearer tokens.
+/// Secure macOS Keychain storage for optional provider API keys and proxy bearer tokens.
 /// Never stores credentials in UserDefaults, plist files, or logs.
 enum KeychainStore {
     private static let service = "com.ethansk.codex-model-bar.credentials"
 
-    enum Account: String {
+    enum Account: String, CaseIterable {
         case geminiAPIKey = "gemini_api_key"
+        case openAIAPIKey = "openai_api_key"
+        case anthropicAPIKey = "anthropic_api_key"
+        case openRouterAPIKey = "openrouter_api_key"
+        case deepSeekAPIKey = "deepseek_api_key"
+        case customOpenAIAPIKey = "custom_openai_api_key"
         case proxyBearerToken = "proxy_bearer_token"
+    }
+
+    static func account(for provider: AdvisorProvider) -> Account? {
+        switch provider {
+        case .gemini: return .geminiAPIKey
+        case .openai: return .openAIAPIKey
+        case .anthropic: return .anthropicAPIKey
+        case .openrouter: return .openRouterAPIKey
+        case .deepseek: return .deepSeekAPIKey
+        case .customOpenAI: return .customOpenAIAPIKey
+        case .ollama: return nil
+        }
+    }
+
+    static func readProviderKey(_ provider: AdvisorProvider) -> String? {
+        guard let account = account(for: provider) else { return nil }
+        if let direct = read(account) {
+            return direct
+        }
+        if provider == .customOpenAI {
+            return read(.proxyBearerToken)
+        }
+        return nil
     }
 
     static func read(_ account: Account) -> String? {
