@@ -9,9 +9,13 @@ private final class ShowcaseURLProtocol: URLProtocol {
 
     override func startLoading() {
         let url = request.url ?? URL(string: "http://127.0.0.1:8099/v1/models")!
-        let payload = """
-        {"data":[{"id":"gemini-3.8-flash-medium"},{"id":"gemini-4-neon-xhigh"}]}
-        """.data(using: .utf8)!
+        let jsonString: String
+        if url.path.contains("/api/tags") {
+            jsonString = #"{"models":[{"name":"qwen2.5-coder:7b"},{"name":"qwen2.5-coder:14b"}]}"#
+        } else {
+            jsonString = #"{"data":[{"id":"gemini-3.8-flash-medium"},{"id":"gemini-4-neon-xhigh"}]}"#
+        }
+        let payload = jsonString.data(using: .utf8)!
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: payload)
@@ -320,17 +324,27 @@ final class ShowcaseMediaRendererTests: XCTestCase {
         let mockSession = URLSession(configuration: cfg)
         let client = GeminiClient(
             session: mockSession,
-            credentialReader: { _ in nil },
+            credentialReader: { account in
+                (account == .geminiAPIKey || account == .openAIAPIKey) ? "demo-key-placeholder" : nil
+            },
             agyPathProvider: { "~/.gemini/bin/agy" }
         )
 
-        let controller = AdvisorSettingsWindowController(geminiClient: client)
+        let controller = AdvisorSettingsWindowController(
+            geminiClient: client,
+            keyReader: { account in
+                (account == .geminiAPIKey || account == .openAIAPIKey || account == .anthropicAPIKey) ? "demo-key-placeholder" : nil
+            },
+            keyWriter: { _, _ in true },
+            keyDeleter: { _ in true }
+        )
+        controller.selectProviderForTesting(.anthropic, section: .optimization)
         let window = try XCTUnwrap(controller.window)
         window.appearance = NSAppearance(named: .darkAqua)
         window.setFrameOrigin(NSPoint(x: -4000, y: -4000))
 
         // Pump main runloop briefly so inspectAvailableBackends updates statusLabel cleanly.
-        let deadline = Date().addingTimeInterval(0.35)
+        let deadline = Date().addingTimeInterval(1.4)
         while Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
         }
@@ -341,7 +355,7 @@ final class ShowcaseMediaRendererTests: XCTestCase {
         contentView.layoutSubtreeIfNeeded()
         let fitted = contentView.fittingSize
         if fitted.width > 0 && fitted.height > 0 {
-            window.setContentSize(NSSize(width: max(660, fitted.width), height: fitted.height))
+            window.setContentSize(NSSize(width: max(700, fitted.width), height: fitted.height))
             contentView.layoutSubtreeIfNeeded()
         }
         window.displayIfNeeded()

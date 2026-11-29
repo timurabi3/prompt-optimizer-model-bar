@@ -238,4 +238,54 @@ final class AdvisorCoreTests: XCTestCase {
         let sonnet = try XCTUnwrap(upgradedDoc.profiles.first { $0.id == "claude-sonnet-5-5" })
         XCTAssertEqual(sonnet.hostApps, [.claudeDesktop])
     }
+
+    func testAdvisorProviderCatalogDefaultsAndLegacyDecoding() throws {
+        XCTAssertEqual(AdvisorProvider.allCases.count, 7)
+        XCTAssertEqual(AdvisorProvider.openai.defaultEndpoint, "https://api.openai.com/v1")
+        XCTAssertEqual(AdvisorProvider.anthropic.defaultEndpoint, "https://api.anthropic.com/v1")
+        XCTAssertEqual(AdvisorProvider.openrouter.defaultEndpoint, "https://openrouter.ai/api/v1")
+        XCTAssertEqual(AdvisorProvider.deepseek.defaultEndpoint, "https://api.deepseek.com/v1")
+        XCTAssertEqual(AdvisorProvider.ollama.defaultEndpoint, "http://127.0.0.1:11434/v1")
+
+        XCTAssertTrue(AdvisorProvider.gemini.supportsTransportSelector)
+        XCTAssertFalse(AdvisorProvider.openai.supportsTransportSelector)
+        XCTAssertFalse(AdvisorProvider.anthropic.supportsTransportSelector)
+        XCTAssertFalse(AdvisorProvider.ollama.requiresAPIKey)
+        XCTAssertTrue(AdvisorProvider.anthropic.requiresAPIKey)
+
+        // Legacy UserDefaults JSON without `"provider"` key decodes seamlessly to `.gemini`.
+        let legacyJSON = Data(#"""
+        {"transport":"auto","model":"gemini-3.8-flash","reasoningLevel":"medium","endpointURL":"http://127.0.0.1:8099/v1","timeoutSeconds":45}
+        """#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(GeminiTaskConfiguration.self, from: legacyJSON)
+        XCTAssertEqual(decodedLegacy.provider, .gemini)
+        XCTAssertEqual(decodedLegacy.resolvedModelID, "gemini-3.8-flash-medium")
+
+        // Non-Gemini providers never append Gemini reasoning suffixes (`-high`, `-xhigh`) to model IDs.
+        let openAIConfig = GeminiTaskConfiguration(
+            provider: .openai,
+            transport: .auto,
+            model: "o4-mini",
+            reasoningLevel: .high,
+            endpointURL: "",
+            timeoutSeconds: 45
+        )
+        XCTAssertEqual(openAIConfig.resolvedModelID, "o4-mini")
+        XCTAssertEqual(openAIConfig.effectiveEndpointURL, "https://api.openai.com/v1")
+        XCTAssertTrue(AdvisorProvider.supportsOpenAIReasoningEffort(modelID: "o4-mini"))
+        XCTAssertTrue(AdvisorProvider.omitsTemperature(modelID: "o4-mini"))
+        XCTAssertFalse(AdvisorProvider.supportsOpenAIReasoningEffort(modelID: "gpt-4.1"))
+        XCTAssertFalse(AdvisorProvider.omitsTemperature(modelID: "gpt-4.1"))
+
+        let anthropicConfig = GeminiTaskConfiguration(
+            provider: .anthropic,
+            transport: .auto,
+            model: "claude-sonnet-4-6",
+            reasoningLevel: .xhigh,
+            endpointURL: "",
+            timeoutSeconds: 120
+        )
+        XCTAssertEqual(anthropicConfig.resolvedModelID, "claude-sonnet-4-6")
+        XCTAssertEqual(anthropicConfig.effectiveEndpointURL, "https://api.anthropic.com/v1")
+    }
 }

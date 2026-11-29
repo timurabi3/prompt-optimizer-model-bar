@@ -86,6 +86,22 @@ Shows real **Optimize Prompt** (`Apply to Antigravity`) and **Recommend Model** 
 
 ---
 
+## Multi-Provider Support (Recommend Model vs. Optimize Prompt)
+
+Configure **Model Evaluation** (`Recommend Model`) and **Prompt Optimization** (`Optimize Prompt`) independently in **Advisor & Provider Settings…** — for example, run fast cheap triage with **Gemini 3.8 Flash** or local **Ollama**, while rewriting complex prompts on **Anthropic Claude**, **OpenAI**, **DeepSeek**, or **Gemini 4 Neon**.
+
+| Provider | Default Evaluation / Optimization Picks | Live Model Discovery | Credential Storage |
+| :--- | :--- | :--- | :--- |
+| **Google Gemini** | `gemini-3.8-flash` / `gemini-4-neon` *(CLI `agy acp`, Local Proxy, or API)* | Proxies + `agy models` | Optional Keychain (`gemini_api_key`) |
+| **OpenAI** | `gpt-4.1-mini` / `gpt-4.1` *(also supports `o3`, `o4-mini`, `gpt-5` reasoning effort)* | `GET /v1/models` | macOS Keychain (`openai_api_key`) |
+| **Anthropic Claude** | `claude-haiku-4-5` / `claude-sonnet-4-6` *(`claude-opus-4-6`, Messages API)* | `GET /v1/models` | macOS Keychain (`anthropic_api_key`) |
+| **OpenRouter** | `google/gemini-2.5-flash` / `anthropic/claude-sonnet-4.5` | `GET /v1/models` | macOS Keychain (`openrouter_api_key`) |
+| **DeepSeek** | `deepseek-chat` / `deepseek-reasoner` | `GET /v1/models` | macOS Keychain (`deepseek_api_key`) |
+| **Ollama (Local)** | `qwen2.5-coder:7b` / `qwen2.5-coder:14b` *(local privacy)* | `GET /api/tags` | None required |
+| **Custom OpenAI-Compatible** | Any OpenAI `/v1/chat/completions` base URL & model ID | `GET /v1/models` | Optional Keychain bearer token |
+
+---
+
 ## Quick Start (Build from Source)
 
 Requirements: **macOS 13 or later**, **Xcode Command Line Tools** (`xcode-select --install`), and at least one supported host app (**Claude Desktop**, **Antigravity IDE**, or **OpenAI Codex**).
@@ -126,7 +142,7 @@ Tests/
 ### Right-Click Toolbar Menu
 - **Models** — toggle optional/legacy model buttons per app (`Hydrogen`, `GPT-OSS 120B`, etc.)
 - **Appearance** — `Auto (Match App)`, `Light`, or `Dark`
-- **Advisor Settings…** — pick separate models, reasoning levels, and transports for **Model Evaluation** vs. **Prompt Optimization**
+- **Advisor & Provider Settings…** — pick separate providers (**Gemini**, **OpenAI**, **Anthropic**, **OpenRouter**, **DeepSeek**, **Ollama**, or **Custom OpenAI-Compatible**), models, reasoning levels, and API keys for **Model Evaluation** vs. **Prompt Optimization**
 - **Open at Login** / **Refresh** / **Quit**
 
 ### Privacy & Diagnostics

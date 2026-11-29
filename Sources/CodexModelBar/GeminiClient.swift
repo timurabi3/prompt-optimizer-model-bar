@@ -14,7 +14,7 @@ enum GeminiClientError: Error, LocalizedError, Equatable {
         case .cancelled:
             return "Request cancelled."
         case .noAuthorizedProvider(let detail):
-            return "No authorized Gemini backend available (\(detail)). Configure Antigravity CLI, a local Gemini proxy, or a Keychain API key in Advisor Settings."
+            return "No authorized AI provider available (\(detail)). Configure a provider API key, Antigravity CLI, Ollama, or local endpoint in Advisor Settings."
         case .invalidEndpoint(let url):
             return "Invalid endpoint URL: \(url)"
         case .transportFailed(let message):
@@ -22,7 +22,7 @@ enum GeminiClientError: Error, LocalizedError, Equatable {
         case .httpError(let code, let message):
             return "HTTP \(code): \(message)"
         case .timeout(let seconds):
-            return "Gemini request timed out after \(Int(seconds))s."
+            return "AI provider request timed out after \(Int(seconds))s."
         }
     }
 }
@@ -137,6 +137,19 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
         let reachableProxies: [(endpoint: String, models: [String])]
         let hasAPIKey: Bool
         let discoveredGeminiModels: [String]
+        let ollamaModels: [String]
+        let configuredKeyProviders: [AdvisorProvider]
+    }
+
+    private func readKey(for provider: AdvisorProvider) -> String? {
+        guard let account = KeychainStore.account(for: provider) else { return nil }
+        if let val = credentialReader(account) {
+            return val
+        }
+        if provider == .customOpenAI {
+            return credentialReader(.proxyBearerToken)
+        }
+        return nil
     }
 
     func inspectAvailableBackends(extraEndpoints: [String] = [], completion: @escaping (BackendStatus) -> Void) {
@@ -159,15 +172,71 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
                     modelsSet.insert(m)
                 }
             }
-            let hasKey = self.credentialReader(.geminiAPIKey) != nil
+            let ollamaModels = self.probeOllamaModelsSync(baseURL: AdvisorProvider.ollama.defaultEndpoint)
+            let configuredKeys = AdvisorProvider.keyConfigurableProviders.filter { self.readKey(for: $0) != nil }
+            let hasKey = configuredKeys.contains(.gemini)
             let sortedModels = modelsSet.sorted()
             DispatchQueue.main.async {
                 completion(BackendStatus(
                     agyPath: agyPath,
                     reachableProxies: reachable,
                     hasAPIKey: hasKey,
-                    discoveredGeminiModels: sortedModels
+                    discoveredGeminiModels: sortedModels,
+                    ollamaModels: ollamaModels,
+                    configuredKeyProviders: configuredKeys
                 ))
+            }
+        }
+    }
+
+    func inspectProviderModels(
+        provider: AdvisorProvider,
+        endpointURL: String,
+        completion: @escaping ([String]) -> Void
+    ) {
+        let effective = endpointURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? provider.defaultEndpoint
+            : endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            var discovered: [String] = []
+            switch provider {
+            case .gemini:
+                for ep in Self.uniqueNormalizedEndpoints([effective] + Self.defaultLocalProxyEndpoints) {
+                    discovered.append(contentsOf: self.probeProxyModelsSync(baseURL: ep, forceRefresh: true).filter {
+                        $0.lowercased().contains("gemini")
+                    })
+                }
+                if let agyPath = self.agyPathProvider() {
+                    discovered.append(contentsOf: self.listAgyModelsSync(agyPath: agyPath).filter {
+                        $0.lowercased().contains("gemini")
+                    })
+                }
+            case .ollama:
+                discovered.append(contentsOf: self.probeOllamaModelsSync(baseURL: effective))
+                if discovered.isEmpty {
+                    discovered.append(contentsOf: self.probeProxyModelsSync(baseURL: effective, forceRefresh: true, timeout: 1.5))
+                }
+            case .anthropic:
+                if let apiKey = self.readKey(for: .anthropic) {
+                    discovered.append(contentsOf: self.probeAnthropicModelsSync(baseURL: effective, apiKey: apiKey))
+                }
+            case .openai, .openrouter, .deepseek, .customOpenAI:
+                let bearer = self.readKey(for: provider)
+                if provider != .customOpenAI && bearer == nil {
+                    break
+                }
+                discovered.append(contentsOf: self.probeProxyModelsSync(
+                    baseURL: effective,
+                    forceRefresh: true,
+                    bearerToken: bearer,
+                    timeout: 2.0
+                ))
+            }
+
+            let merged = Self.uniquePreservingOrder(discovered + provider.curatedModels)
+            DispatchQueue.main.async {
+                completion(merged)
             }
         }
     }
@@ -199,37 +268,80 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
                 return
             }
 
-            switch request.configuration.transport {
-            case .openAICompatible:
+            switch request.configuration.provider {
+            case .gemini:
+                switch request.configuration.transport {
+                case .openAICompatible:
+                    self.runOpenAICompatible(
+                        baseURL: request.configuration.effectiveEndpointURL,
+                        request: request,
+                        modelID: modelID,
+                        started: started,
+                        token: token,
+                        completion: finish
+                    )
+
+                case .agyACP:
+                    guard let agyPath = self.agyPathProvider() else {
+                        finish(.failure(GeminiClientError.noAuthorizedProvider("agy binary not found")))
+                        return
+                    }
+                    self.runAgyACP(
+                        agyPath: agyPath,
+                        request: request,
+                        modelID: modelID,
+                        started: started,
+                        token: token,
+                        completion: finish
+                    )
+
+                case .geminiAPI:
+                    guard let apiKey = self.readKey(for: .gemini) else {
+                        finish(.failure(GeminiClientError.noAuthorizedProvider("Gemini API key missing in Keychain")))
+                        return
+                    }
+                    self.runDirectGeminiAPI(
+                        apiKey: apiKey,
+                        request: request,
+                        modelID: modelID,
+                        started: started,
+                        token: token,
+                        completion: finish
+                    )
+
+                case .auto:
+                    self.runAuto(
+                        request: request,
+                        modelID: modelID,
+                        started: started,
+                        token: token,
+                        completion: finish
+                    )
+                }
+
+            case .openai:
+                guard let apiKey = self.readKey(for: .openai) else {
+                    finish(.failure(GeminiClientError.noAuthorizedProvider("OpenAI API key missing in Keychain")))
+                    return
+                }
                 self.runOpenAICompatible(
-                    baseURL: request.configuration.endpointURL,
+                    baseURL: request.configuration.effectiveEndpointURL,
                     request: request,
                     modelID: modelID,
                     started: started,
                     token: token,
+                    bearerToken: apiKey,
+                    providerLabel: "OpenAI",
                     completion: finish
                 )
 
-            case .agyACP:
-                guard let agyPath = self.agyPathProvider() else {
-                    finish(.failure(GeminiClientError.noAuthorizedProvider("agy binary not found")))
+            case .anthropic:
+                guard let apiKey = self.readKey(for: .anthropic) else {
+                    finish(.failure(GeminiClientError.noAuthorizedProvider("Anthropic API key missing in Keychain")))
                     return
                 }
-                self.runAgyACP(
-                    agyPath: agyPath,
-                    request: request,
-                    modelID: modelID,
-                    started: started,
-                    token: token,
-                    completion: finish
-                )
-
-            case .geminiAPI:
-                guard let apiKey = self.credentialReader(.geminiAPIKey) else {
-                    finish(.failure(GeminiClientError.noAuthorizedProvider("Gemini API key missing in Keychain")))
-                    return
-                }
-                self.runDirectGeminiAPI(
+                self.runAnthropicMessagesAPI(
+                    baseURL: request.configuration.effectiveEndpointURL,
                     apiKey: apiKey,
                     request: request,
                     modelID: modelID,
@@ -238,12 +350,63 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
                     completion: finish
                 )
 
-            case .auto:
-                self.runAuto(
+            case .openrouter:
+                guard let apiKey = self.readKey(for: .openrouter) else {
+                    finish(.failure(GeminiClientError.noAuthorizedProvider("OpenRouter API key missing in Keychain")))
+                    return
+                }
+                self.runOpenAICompatible(
+                    baseURL: request.configuration.effectiveEndpointURL,
                     request: request,
                     modelID: modelID,
                     started: started,
                     token: token,
+                    bearerToken: apiKey,
+                    extraHeaders: [
+                        "HTTP-Referer": "https://github.com/timurabi3/prompt-optimizer-model-bar",
+                        "X-Title": "Prompt Optimizer & Model Bar",
+                    ],
+                    providerLabel: "OpenRouter",
+                    completion: finish
+                )
+
+            case .deepseek:
+                guard let apiKey = self.readKey(for: .deepseek) else {
+                    finish(.failure(GeminiClientError.noAuthorizedProvider("DeepSeek API key missing in Keychain")))
+                    return
+                }
+                self.runOpenAICompatible(
+                    baseURL: request.configuration.effectiveEndpointURL,
+                    request: request,
+                    modelID: modelID,
+                    started: started,
+                    token: token,
+                    bearerToken: apiKey,
+                    providerLabel: "DeepSeek",
+                    completion: finish
+                )
+
+            case .ollama:
+                self.runOpenAICompatible(
+                    baseURL: request.configuration.effectiveEndpointURL,
+                    request: request,
+                    modelID: modelID,
+                    started: started,
+                    token: token,
+                    bearerToken: nil,
+                    providerLabel: "Ollama",
+                    completion: finish
+                )
+
+            case .customOpenAI:
+                self.runOpenAICompatible(
+                    baseURL: request.configuration.effectiveEndpointURL,
+                    request: request,
+                    modelID: modelID,
+                    started: started,
+                    token: token,
+                    bearerToken: self.readKey(for: .customOpenAI),
+                    providerLabel: "Custom API",
                     completion: finish
                 )
             }
@@ -404,7 +567,7 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
         completion(.failure(GeminiClientError.noAuthorizedProvider("no reachable proxy serving \(modelID), no agy CLI, and no Keychain API key")))
     }
 
-    // MARK: - OpenAI-Compatible Local Proxy Transport
+    // MARK: - OpenAI-Compatible HTTP Transport
 
     func runOpenAICompatible(
         baseURL: String,
@@ -412,6 +575,9 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
         modelID: String,
         started: Date,
         token: GeminiRequestToken,
+        bearerToken: String? = nil,
+        extraHeaders: [String: String] = [:],
+        providerLabel: String? = nil,
         completion: @escaping (Result<GeminiCompletionResponse, Error>) -> Void
     ) {
         guard let url = Self.chatCompletionsURL(from: baseURL) else {
@@ -421,25 +587,95 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
         var urlRequest = URLRequest(url: url, timeoutInterval: request.configuration.timeoutSeconds)
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let bearer = credentialReader(.proxyBearerToken) {
-            urlRequest.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
+        if let resolvedBearer = bearerToken ?? (request.configuration.provider == .gemini ? credentialReader(.proxyBearerToken) : nil) {
+            urlRequest.setValue("Bearer \(resolvedBearer)", forHTTPHeaderField: "Authorization")
+        }
+        for (header, value) in extraHeaders {
+            urlRequest.setValue(value, forHTTPHeaderField: header)
         }
 
-        let payload: [String: Any] = [
-            "model": modelID,
-            "messages": [
-                ["role": "system", "content": request.systemPrompt],
-                ["role": "user", "content": request.userPrompt],
-            ],
-            "temperature": request.temperature,
-            "stream": false,
-        ]
+        let payload = Self.openAIChatPayload(request: request, modelID: modelID)
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
             completion(.failure(GeminiClientError.transportFailed("Could not encode OpenAI-compatible request body.")))
             return
         }
         urlRequest.httpBody = body
 
+        let label = providerLabel ?? "Proxy (\(url.host ?? "127.0.0.1"):\(url.port ?? 80))"
+        let transportTag = request.configuration.provider.rawValue
+        executeHTTPJSONTask(
+            urlRequest: urlRequest,
+            timeoutSeconds: request.configuration.timeoutSeconds,
+            sourceLabel: label,
+            modelUsed: modelID,
+            transportTag: transportTag,
+            started: started,
+            token: token,
+            parser: Self.parseOpenAIChatCompletion(data:),
+            completion: completion
+        )
+    }
+
+    // MARK: - Anthropic Messages REST API Transport
+
+    func runAnthropicMessagesAPI(
+        baseURL: String,
+        apiKey: String,
+        request: GeminiCompletionRequest,
+        modelID: String,
+        started: Date,
+        token: GeminiRequestToken,
+        completion: @escaping (Result<GeminiCompletionResponse, Error>) -> Void
+    ) {
+        guard let url = Self.anthropicMessagesURL(from: baseURL) else {
+            completion(.failure(GeminiClientError.invalidEndpoint(baseURL)))
+            return
+        }
+        var urlRequest = URLRequest(url: url, timeoutInterval: request.configuration.timeoutSeconds)
+        urlRequest.httpMethod = "POST"
+        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        urlRequest.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        urlRequest.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+
+        let payload: [String: Any] = [
+            "model": modelID,
+            "max_tokens": 4096,
+            "system": request.systemPrompt,
+            "messages": [
+                ["role": "user", "content": request.userPrompt],
+            ],
+            "temperature": request.temperature,
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
+            completion(.failure(GeminiClientError.transportFailed("Could not encode Anthropic Messages request body.")))
+            return
+        }
+        urlRequest.httpBody = body
+
+        executeHTTPJSONTask(
+            urlRequest: urlRequest,
+            timeoutSeconds: request.configuration.timeoutSeconds,
+            sourceLabel: "Anthropic",
+            modelUsed: modelID,
+            transportTag: "anthropic-api",
+            started: started,
+            token: token,
+            parser: Self.parseAnthropicMessagesResponse(data:),
+            completion: completion
+        )
+    }
+
+    private func executeHTTPJSONTask(
+        urlRequest: URLRequest,
+        timeoutSeconds: TimeInterval,
+        sourceLabel: String,
+        modelUsed: String,
+        transportTag: String,
+        started: Date,
+        token: GeminiRequestToken,
+        parser: @escaping (Data) throws -> String,
+        completion: @escaping (Result<GeminiCompletionResponse, Error>) -> Void
+    ) {
         let task = session.dataTask(with: urlRequest) { data, response, error in
             if token.isCancelled {
                 completion(.failure(GeminiClientError.cancelled))
@@ -449,7 +685,7 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
                 if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled {
                     completion(.failure(GeminiClientError.cancelled))
                 } else if error.domain == NSURLErrorDomain && error.code == NSURLErrorTimedOut {
-                    completion(.failure(GeminiClientError.timeout(request.configuration.timeoutSeconds)))
+                    completion(.failure(GeminiClientError.timeout(timeoutSeconds)))
                 } else {
                     completion(.failure(GeminiClientError.transportFailed(error.localizedDescription)))
                 }
@@ -457,7 +693,7 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
             }
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard let data else {
-                completion(.failure(GeminiClientError.transportFailed("Empty HTTP response from \(url.host ?? "proxy").")))
+                completion(.failure(GeminiClientError.transportFailed("Empty HTTP response from \(sourceLabel).")))
                 return
             }
             guard (200..<300).contains(statusCode) else {
@@ -466,13 +702,13 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
                 return
             }
             do {
-                let text = try Self.parseOpenAIChatCompletion(data: data)
+                let text = try parser(data)
                 let elapsed = Date().timeIntervalSince(started)
-                Log.info("gemini-complete transport=proxy model=\(modelID) latency-ms=\(Int(elapsed * 1000)) chars=\(text.count)")
+                Log.info("advisor-complete transport=\(transportTag) model=\(modelUsed) latency-ms=\(Int(elapsed * 1000)) chars=\(text.count)")
                 completion(.success(GeminiCompletionResponse(
                     text: text,
-                    modelUsed: modelID,
-                    transportUsed: "Proxy (\(url.host ?? "127.0.0.1"):\(url.port ?? 80))",
+                    modelUsed: modelUsed,
+                    transportUsed: sourceLabel,
                     latencySeconds: elapsed
                 )))
             } catch {
@@ -748,52 +984,27 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
         }
         urlRequest.httpBody = body
 
-        let task = session.dataTask(with: urlRequest) { data, response, error in
-            if token.isCancelled {
-                completion(.failure(GeminiClientError.cancelled))
-                return
-            }
-            if let error = error as NSError? {
-                if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled {
-                    completion(.failure(GeminiClientError.cancelled))
-                } else if error.domain == NSURLErrorDomain && error.code == NSURLErrorTimedOut {
-                    completion(.failure(GeminiClientError.timeout(request.configuration.timeoutSeconds)))
-                } else {
-                    completion(.failure(GeminiClientError.transportFailed(error.localizedDescription)))
-                }
-                return
-            }
-            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard let data else {
-                completion(.failure(GeminiClientError.transportFailed("Empty response from Gemini API.")))
-                return
-            }
-            guard (200..<300).contains(statusCode) else {
-                let message = Self.extractErrorMessage(from: data) ?? "HTTP \(statusCode)"
-                completion(.failure(GeminiClientError.httpError(statusCode, message)))
-                return
-            }
-            do {
-                let text = try Self.parseGeminiGenerateContent(data: data)
-                let elapsed = Date().timeIntervalSince(started)
-                Log.info("gemini-complete transport=gemini-api model=\(apiModel) latency-ms=\(Int(elapsed * 1000)) chars=\(text.count)")
-                completion(.success(GeminiCompletionResponse(
-                    text: text,
-                    modelUsed: apiModel,
-                    transportUsed: "Google Gemini API",
-                    latencySeconds: elapsed
-                )))
-            } catch {
-                completion(.failure(error))
-            }
-        }
-        token.setCancelHandler { task.cancel() }
-        task.resume()
+        executeHTTPJSONTask(
+            urlRequest: urlRequest,
+            timeoutSeconds: request.configuration.timeoutSeconds,
+            sourceLabel: "Google Gemini API",
+            modelUsed: apiModel,
+            transportTag: "gemini-api",
+            started: started,
+            token: token,
+            parser: Self.parseGeminiGenerateContent(data:),
+            completion: completion
+        )
     }
 
     // MARK: - Discovery & Pure Parsers
 
-    func probeProxyModelsSync(baseURL: String, forceRefresh: Bool) -> [String] {
+    func probeProxyModelsSync(
+        baseURL: String,
+        forceRefresh: Bool,
+        bearerToken: String? = nil,
+        timeout: TimeInterval = 0.7
+    ) -> [String] {
         let key = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty, let url = Self.modelsURL(from: key) else { return [] }
         if !forceRefresh {
@@ -807,8 +1018,8 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
 
         let semaphore = DispatchSemaphore(value: 0)
         var discovered: [String] = []
-        var req = URLRequest(url: url, timeoutInterval: 0.7)
-        if let bearer = credentialReader(.proxyBearerToken) {
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        if let bearer = bearerToken ?? credentialReader(.proxyBearerToken) {
             req.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
         }
         session.dataTask(with: req) { data, response, _ in
@@ -819,11 +1030,47 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
                   let rows = root["data"] as? [[String: Any]] else { return }
             discovered = rows.compactMap { $0["id"] as? String }
         }.resume()
-        _ = semaphore.wait(timeout: .now() + 0.9)
+        _ = semaphore.wait(timeout: .now() + timeout + 0.2)
 
-        proxyProbeCacheLock.lock()
-        proxyProbeCache[key] = (discovered, Date())
-        proxyProbeCacheLock.unlock()
+        if bearerToken == nil {
+            proxyProbeCacheLock.lock()
+            proxyProbeCache[key] = (discovered, Date())
+            proxyProbeCacheLock.unlock()
+        }
+        return discovered
+    }
+
+    private func probeOllamaModelsSync(baseURL: String) -> [String] {
+        guard let url = Self.ollamaTagsURL(from: baseURL) else { return [] }
+        let semaphore = DispatchSemaphore(value: 0)
+        var discovered: [String] = []
+        let req = URLRequest(url: url, timeoutInterval: 0.9)
+        session.dataTask(with: req) { data, response, _ in
+            defer { semaphore.signal() }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let data else { return }
+            discovered = Self.parseOllamaTagsResponse(data: data)
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 1.1)
+        return discovered
+    }
+
+    private func probeAnthropicModelsSync(baseURL: String, apiKey: String) -> [String] {
+        guard let url = Self.modelsURL(from: baseURL) else { return [] }
+        let semaphore = DispatchSemaphore(value: 0)
+        var discovered: [String] = []
+        var req = URLRequest(url: url, timeoutInterval: 2.0)
+        req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        session.dataTask(with: req) { data, response, _ in
+            defer { semaphore.signal() }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let data,
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let rows = root["data"] as? [[String: Any]] else { return }
+            discovered = rows.compactMap { $0["id"] as? String }
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 2.2)
         return discovered
     }
 
@@ -855,7 +1102,7 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
         }
     }
 
-    static func uniqueNormalizedEndpoints(_ raw: [String]) -> [String] {
+    static func uniquePreservingOrder(_ raw: [String]) -> [String] {
         var seen = Set<String>()
         var result: [String] = []
         for item in raw {
@@ -864,6 +1111,35 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
             result.append(trimmed)
         }
         return result
+    }
+
+    static func uniqueNormalizedEndpoints(_ raw: [String]) -> [String] {
+        uniquePreservingOrder(raw)
+    }
+
+    static func openAIChatPayload(request: GeminiCompletionRequest, modelID: String) -> [String: Any] {
+        var payload: [String: Any] = [
+            "model": modelID,
+            "messages": [
+                ["role": "system", "content": request.systemPrompt],
+                ["role": "user", "content": request.userPrompt],
+            ],
+            "stream": false,
+        ]
+        if request.configuration.provider == .openai {
+            if !AdvisorProvider.omitsTemperature(modelID: modelID) {
+                payload["temperature"] = request.temperature
+            }
+            if AdvisorProvider.supportsOpenAIReasoningEffort(modelID: modelID) {
+                let effort = request.configuration.reasoningLevel == .xhigh
+                    ? "high"
+                    : request.configuration.reasoningLevel.rawValue
+                payload["reasoning_effort"] = effort
+            }
+        } else {
+            payload["temperature"] = request.temperature
+        }
+        return payload
     }
 
     static func proxySupportsModel(_ requestedID: String, offered: [String]) -> Bool {
@@ -914,12 +1190,35 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
         return URL(string: clean + "/v1/models")
     }
 
+    static func anthropicMessagesURL(from baseURL: String) -> URL? {
+        var clean = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while clean.hasSuffix("/") { clean.removeLast() }
+        guard !clean.isEmpty else { return nil }
+        if clean.hasSuffix("/messages") { return URL(string: clean) }
+        if clean.hasSuffix("/v1") { return URL(string: clean + "/messages") }
+        return URL(string: clean + "/v1/messages")
+    }
+
+    static func ollamaTagsURL(from baseURL: String) -> URL? {
+        var clean = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while clean.hasSuffix("/") { clean.removeLast() }
+        guard !clean.isEmpty else { return nil }
+        for suffix in ["/chat/completions", "/models", "/v1", "/api/tags"] {
+            if clean.hasSuffix(suffix) {
+                clean = String(clean.dropLast(suffix.count))
+            }
+        }
+        while clean.hasSuffix("/") { clean.removeLast() }
+        guard !clean.isEmpty else { return nil }
+        return URL(string: clean + "/api/tags")
+    }
+
     static func parseOpenAIChatCompletion(data: Data) throws -> String {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = root["choices"] as? [[String: Any]],
               let first = choices.first,
               let message = first["message"] as? [String: Any] else {
-            throw GeminiClientError.transportFailed("Unexpected JSON shape from OpenAI-compatible proxy.")
+            throw GeminiClientError.transportFailed("Unexpected JSON shape from OpenAI-compatible provider.")
         }
         if let content = message["content"] as? String {
             return content
@@ -928,7 +1227,30 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
             let joined = parts.compactMap { $0["text"] as? String }.joined()
             if !joined.isEmpty { return joined }
         }
-        throw GeminiClientError.transportFailed("Proxy response had empty message content.")
+        throw GeminiClientError.transportFailed("Provider response had empty message content.")
+    }
+
+    static func parseAnthropicMessagesResponse(data: Data) throws -> String {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let blocks = root["content"] as? [[String: Any]] else {
+            throw GeminiClientError.transportFailed("Unexpected JSON shape from Anthropic Messages API.")
+        }
+        let text = blocks
+            .filter { ($0["type"] as? String ?? "text") == "text" }
+            .compactMap { $0["text"] as? String }
+            .joined()
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw GeminiClientError.transportFailed("Anthropic Messages API returned empty text content.")
+        }
+        return text
+    }
+
+    static func parseOllamaTagsResponse(data: Data) -> [String] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let models = root["models"] as? [[String: Any]] else {
+            return []
+        }
+        return models.compactMap { ($0["name"] as? String) ?? ($0["model"] as? String) }
     }
 
     static func parseGeminiGenerateContent(data: Data) throws -> String {
