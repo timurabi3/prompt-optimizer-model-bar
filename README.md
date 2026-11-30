@@ -12,11 +12,37 @@
 [![CI Check](https://github.com/timurabi3/prompt-optimizer-model-bar/actions/workflows/check.yml/badge.svg)](https://github.com/timurabi3/prompt-optimizer-model-bar/actions/workflows/check.yml)
 [![License](https://img.shields.io/badge/License-Apache%202.0%20%2B%20Commons%20Clause-4B5563)](LICENSE)
 
+<br /><br />
+
+<a href="https://github.com/timurabi3/prompt-optimizer-model-bar/releases/latest/download/PromptOptimizerModelBar-macOS-universal.dmg">
+  <img src="https://img.shields.io/badge/Download%20for%20macOS-Universal%20.dmg-0071E3?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS (.dmg)" height="42" />
+</a>
+&nbsp;&nbsp;
+<a href="https://github.com/timurabi3/prompt-optimizer-model-bar/releases/latest">
+  <img src="https://img.shields.io/github/v/release/timurabi3/prompt-optimizer-model-bar?style=for-the-badge&label=Latest%20Release&color=1F2937" alt="Latest Release" height="42" />
+</a>
+
+<sub><b>macOS 13+ Universal (Apple Silicon &amp; Intel)</b> · Drag-and-Drop <code>.dmg</code> Installer · Ready to launch cleanly into Applications</sub>
+
 </div>
 
 <p align="center">
   <img src="docs/assets/hero-showcase.png" alt="Floating model bar synced to Light Claude Desktop, Dark Antigravity IDE, and OpenAI Codex" width="100%" />
 </p>
+
+---
+
+## Install in 10 Seconds (macOS `.dmg`)
+
+<p align="center">
+  <img src="docs/assets/dmg-installer.png" alt="Prompt Optimizer Model Bar macOS drag-and-drop DMG installer window" width="76%" />
+</p>
+
+1. Click **[Download for macOS (.dmg)](https://github.com/timurabi3/prompt-optimizer-model-bar/releases/latest/download/PromptOptimizerModelBar-macOS-universal.dmg)** above (or grab `.zip` + `SHA256SUMS.txt` on the [Releases page](https://github.com/timurabi3/prompt-optimizer-model-bar/releases/latest)).
+2. Open the downloaded `.dmg` and **drag `Codex Model Bar.app` into `Applications`**.
+3. Launch from **Applications** and allow **Accessibility** access when macOS prompts (**System Settings → Privacy & Security → Accessibility**).
+
+> **First-launch Gatekeeper note:** Community release binaries are ad-hoc signed without an Apple Developer ID. On first open, hold **Control + Click → Open** (or run `xattr -cr "/Applications/Codex Model Bar.app"`) once.
 
 ---
 
@@ -50,11 +76,24 @@ Shows real **Optimize Prompt** (`Apply to Antigravity`) and **Recommend Model** 
   <img src="docs/assets/demo-advisor-workflow.gif" alt="1-click Optimize Prompt and Recommend Model workflows" width="90%" />
 </p>
 
+### Real macOS Liquid-Glass Floating Bars
+
+Auto-wraps cleanly into a compact frosted pill beside narrow sidebars (`Antigravity IDE` & `OpenAI Codex`), or expands into a slim single row when space opens up.
+
+<p align="center">
+  <img src="docs/assets/demo-live-bars.gif" alt="Real macOS frosted liquid-glass floating bars across Antigravity IDE, Codex, and Claude" width="90%" />
+</p>
+
 > **HD Walkthrough Video:** Download or play [docs/assets/demo-walkthrough.mp4](docs/assets/demo-walkthrough.mp4) (`1280×720`, H.264).
 
 ---
 
 ## Screenshots
+
+<p align="center">
+  <strong>Real macOS Liquid-Glass Captures (Compact &amp; Full-Width)</strong><br /><br />
+  <img src="docs/assets/live-macos-bars.png" alt="Live macOS liquid-glass floating toolbars captured on Antigravity IDE, OpenAI Codex, and Claude Code" width="96%" />
+</p>
 
 <table>
   <tr>
@@ -115,6 +154,9 @@ swift test --scratch-path .build.noindex
 
 # Build, sign, install to ~/Applications, and launch
 ./scripts/build-app.sh
+
+# Build a universal macOS drag-and-drop .dmg + .zip + SHA256SUMS.txt
+./scripts/build-dmg.sh
 ```
 
 ### Granting Accessibility Access
