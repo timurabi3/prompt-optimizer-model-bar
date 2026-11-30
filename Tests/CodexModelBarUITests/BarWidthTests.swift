@@ -4,6 +4,44 @@ import XCTest
 import CodexModelBarCore
 
 final class BarWidthTests: XCTestCase {
+    func testResizePerimeterChangesOnlyTheGrabbedEdges() {
+        let start = CGRect(x: 100, y: 120, width: 300, height: 100)
+        let visible = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let hits: [(CGPoint, BarResizeEdges, CGRect)] = [
+            (CGPoint(x: 2, y: 50), .left, CGRect(x: 120, y: 120, width: 280, height: 100)),
+            (CGPoint(x: 298, y: 50), .right, CGRect(x: 100, y: 120, width: 320, height: 100)),
+            (CGPoint(x: 150, y: 2), .bottom, CGRect(x: 100, y: 130, width: 300, height: 90)),
+            (CGPoint(x: 150, y: 98), .top, CGRect(x: 100, y: 120, width: 300, height: 110)),
+            (CGPoint(x: 10, y: 2), [.left, .bottom], CGRect(x: 120, y: 130, width: 280, height: 90)),
+            (CGPoint(x: 292, y: 2), [.right, .bottom], CGRect(x: 100, y: 130, width: 320, height: 90)),
+            (CGPoint(x: 3, y: 90), [.left, .top], CGRect(x: 120, y: 120, width: 280, height: 110)),
+            (CGPoint(x: 297, y: 90), [.right, .top], CGRect(x: 100, y: 120, width: 320, height: 110)),
+        ]
+        let regions = BarResizeEdges.regions(in: CGRect(origin: .zero, size: start.size))
+        for (point, edges, frame) in hits {
+            XCTAssertEqual(regions.filter { $0.1.contains(point) }.map { $0.0 }, [edges])
+            XCTAssertEqual(edges.frame(from: start, delta: CGPoint(x: 20, y: 10), in: visible, minimumWidth: 140) { _ in 38 },
+                           frame)
+        }
+        XCTAssertFalse(regions.contains { $0.1.contains(CGPoint(x: 12, y: 12)) })
+    }
+
+    func testResizeKeepsWrappedControlsInsideTheFrame() {
+        let bar = BarView(frame: .zero)
+        bar.setModels((1...6).map { CodexModel(id: "test-\($0)", displayName: "Example Model \($0)") })
+        let start = CGRect(origin: CGPoint(x: 100, y: 100), size: bar.preferredSize)
+        let resized = BarResizeEdges.right.frame(from: start, delta: CGPoint(x: -start.width, y: 0),
+                                                in: CGRect(x: 0, y: 0, width: 1200, height: 800),
+                                                minimumWidth: bar.minimumWidth) { bar.size(atWidth: $0).height }
+        XCTAssertEqual(resized.width, bar.minimumWidth)
+        XCTAssertGreaterThan(resized.height, start.height)
+        bar.frame.size = resized.size
+        bar.layoutSubtreeIfNeeded()
+        for control in bar.subviews where !control.isHidden && control is NSControl {
+            XCTAssertTrue(bar.bounds.insetBy(dx: 5, dy: 5).contains(control.frame))
+        }
+    }
+
     func testRealControlsStayBelowCodexToTheRightOfTheBottomFlowPanel() {
         let bar = BarView(frame: .zero)
         bar.setModels(["GPT-6-Astra", "Opus 5.5", "Fable 5.1", "GPT-6.1-Sol", "GPT-6.1 Terra"].map {
@@ -79,7 +117,7 @@ final class BarWidthTests: XCTestCase {
             bar.frame.size = bar.preferredSize
             let width = bar.frame.width
             let size = bar.preferredSize
-            XCTAssertEqual(size.height == 30, availableWidth >= naturalWidth)
+            XCTAssertEqual(size.height == 38, availableWidth >= naturalWidth)
             if availableWidth >= 180 { XCTAssertLessThanOrEqual(width, availableWidth) }
             for status in [nil, "Codex did not confirm the new reasoning level", nil] as [String?] {
                 bar.showStatus(status)
@@ -125,7 +163,7 @@ final class BarWidthTests: XCTestCase {
         let bar = BarView(frame: .zero)
         bar.setModels([CodexModel(id: "sol", displayName: "GPT-6.1-Sol")])
         let original = bar.preferredSize
-        XCTAssertEqual(original.height, 30)
+        XCTAssertEqual(original.height, 38)
         bar.availableWidth = original.width / 2
         XCTAssertLessThan(bar.preferredSize.width, original.width)
         XCTAssertGreaterThan(bar.preferredSize.height, original.height)

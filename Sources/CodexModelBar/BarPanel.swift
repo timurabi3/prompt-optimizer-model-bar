@@ -6,25 +6,9 @@ import CodexModelBarCore
 /// It is a **non-activating panel**: clicking a button does not make this app active,
 /// so Codex keeps keyboard focus while the switcher operates its model menu.
 final class BarPanel: NSPanel {
-    private(set) var manualTopLeft: CGPoint?
-
-    func resetPosition() {
-        manualTopLeft = nil
-    }
-
-    func moveBar(to topLeft: CGPoint, on screen: NSScreen) {
-        guard let bar = contentView as? BarView else { return }
-        let visible = screen.visibleFrame
-        bar.availableWidth = min(680, visible.width)
-        let size = bar.preferredSize
-        let origin = CGPoint(
-            x: min(max(topLeft.x, visible.minX), max(visible.minX, visible.maxX - size.width)),
-            y: min(max(topLeft.y - size.height, visible.minY), max(visible.minY, visible.maxY - size.height))
-        )
-        manualTopLeft = CGPoint(x: origin.x, y: origin.y + size.height)
-        setFrame(CGRect(origin: origin, size: size), display: true)
-        bar.placeStatus()
-    }
+    var hostFrame: CGRect?
+    var preferredPlacement: BarPlacement.Offset?
+    var isAdjustingFrame = false
 
     init() {
         super.init(
@@ -64,6 +48,7 @@ final class BarPanel: NSPanel {
     }
 
     override func orderOut(_ sender: Any?) {
+        (contentView as? BarView)?.cancelFrameGesture()
         (contentView as? BarView)?.hideStatus()
         super.orderOut(sender)
     }
@@ -77,51 +62,6 @@ final class BarPanel: NSPanel {
     }
 
     private var statusAppearanceTarget: BarView? { contentView as? BarView }
-}
-
-private final class BarDragHandle: NSImageView {
-    private var startMouse: CGPoint?
-    private var startTopLeft: CGPoint?
-    private var dragged = false
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .openHand)
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        guard let panel = window as? BarPanel else { return }
-        if event.clickCount == 2 {
-            panel.resetPosition()
-            (panel.contentView as? BarView)?.onSizeChange?()
-            startMouse = nil
-            return
-        }
-        startMouse = NSEvent.mouseLocation
-        startTopLeft = CGPoint(x: panel.frame.minX, y: panel.frame.maxY)
-        dragged = false
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let startMouse, let startTopLeft, let panel = window as? BarPanel else { return }
-        let pointer = NSEvent.mouseLocation
-        let dx = pointer.x - startMouse.x
-        let dy = pointer.y - startMouse.y
-        guard dragged || abs(dx) + abs(dy) >= 3 else { return }
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? panel.screen else { return }
-        dragged = true
-        panel.moveBar(to: CGPoint(x: startTopLeft.x + dx, y: startTopLeft.y + dy), on: screen)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        startMouse = nil
-        startTopLeft = nil
-    }
-
-    override func rightMouseDown(with event: NSEvent) {
-        superview?.rightMouseDown(with: event)
-    }
 }
 
 /// Light/dark-aware status toast backdrop panel so CALayer borders track appearance switches cleanly.
@@ -182,8 +122,8 @@ final class BarView: NSVisualEffectView {
     /// Supplies the right-click menu.
     var menuProvider: (() -> NSMenu)?
 
-    private let dragHandle = BarDragHandle()
-    private let controlsInset: CGFloat = 28
+    private let controlsInset: CGFloat = 12
+    private let verticalInset: CGFloat = 6
     private let modelSpacing: CGFloat = 4
     private let sectionSpacing: CGFloat = 8
     private let sliderWidth: CGFloat = 122
@@ -232,12 +172,6 @@ final class BarView: NSVisualEffectView {
         layer?.cornerRadius = 9
         layer?.masksToBounds = true
         layer?.borderWidth = 0.5
-
-        dragHandle.image = NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: nil)
-        dragHandle.imageScaling = .scaleProportionallyDown
-        dragHandle.toolTip = "Drag to move the toolbar. Double-click to reset its position."
-        dragHandle.setAccessibilityLabel("Move toolbar")
-        addSubview(dragHandle)
 
         separator.boxType = .separator
         addSubview(separator)
@@ -325,18 +259,117 @@ final class BarView: NSVisualEffectView {
         let modelsTotal = modelWidths.reduce(0, +) + CGFloat(max(models.count - 1, 0)) * modelSpacing
         let speedTotal = showSpeedControl ? speedWidth : 0
         return modelsTotal
-            + sectionSpacing + naturalReasoningWidth + speedTotal + advisorWidth + controlsInset + 8
+            + sectionSpacing + naturalReasoningWidth + speedTotal + advisorWidth + controlsInset * 2
     }
 
     var preferredSize: CGSize {
-        let minimumWidth = max(
-            modelWidths.max() ?? 0,
-            max(reasoningLabelWidth, sliderWidth),
-            recommendButton.intrinsicContentSize.width,
-            optimizeButton.intrinsicContentSize.width
-        ) + controlsInset + 8
-        let width = min(preferredWidth, max(minimumWidth, availableWidth ?? preferredWidth)) // Keep controls readable; placement rejects clear regions narrower than this minimum and tries another side.
-        return controlLayout(width: width).size
+        size(atWidth: min(preferredWidth, availableWidth ?? preferredWidth))
+    }
+
+    var minimumWidth: CGFloat {
+        max(modelWidths.max() ?? 0, reasoningLabelWidth, sliderWidth,
+            recommendButton.intrinsicContentSize.width, optimizeButton.intrinsicContentSize.width)
+            + controlsInset * 2
+    }
+
+    /// Keep controls readable as the user resizes or the available screen space changes.
+    func size(atWidth width: CGFloat, minimumHeight: CGFloat = 0) -> CGSize {
+        let fittingWidth = max(minimumWidth, width)
+        return CGSize(width: fittingWidth, height: max(minimumHeight, controlLayout(width: fittingWidth).size.height))
+    }
+
+    private struct FrameGesture {
+        let pointer: CGPoint
+        let frame: CGRect
+        let edges: BarResizeEdges
+        let screen: NSScreen?
+    }
+
+    private var frameGesture: FrameGesture?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        // Let users drag from labels and separators while preserving clicks on interactive controls.
+        var view = hit
+        while view !== self {
+            if view is NSControl, view !== reasoningLabel { return hit }
+            guard let parent = view.superview else { break }
+            view = parent
+        }
+        return self
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        for (edges, rect) in BarResizeEdges.regions(in: bounds) {
+            addCursorRect(rect, cursor: edges.cursor)
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let panel = window as? BarPanel else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        let edges = BarResizeEdges.regions(in: bounds).first { $0.1.contains(point) }?.0 ?? []
+        if edges.isEmpty, event.clickCount == 2 {
+            panel.preferredPlacement = nil
+            onSizeChange?()
+            return
+        }
+        frameGesture = FrameGesture(pointer: pointerLocation(for: event, in: panel), frame: panel.frame,
+                                    edges: edges, screen: panel.screen)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        updateFrame(for: event)
+    }
+
+    private func pointerLocation(for event: NSEvent, in panel: BarPanel) -> CGPoint {
+        event.cgEvent?.unflippedLocation ?? panel.convertPoint(toScreen: event.locationInWindow)
+    }
+
+    private func updateFrame(for event: NSEvent) {
+        guard let gesture = frameGesture, let panel = window as? BarPanel else { return }
+        let pointer = pointerLocation(for: event, in: panel)
+        let delta = CGPoint(x: pointer.x - gesture.pointer.x, y: pointer.y - gesture.pointer.y)
+        guard panel.isAdjustingFrame || abs(delta.x) + abs(delta.y) >= 3 else { return }
+
+        let pointerScreen = NSScreen.screens.first { $0.frame.contains(pointer) }
+        guard let screen = (gesture.edges.isEmpty ? pointerScreen ?? gesture.screen : gesture.screen) else { return }
+        panel.isAdjustingFrame = true
+        let visible = screen.visibleFrame
+        let frame: CGRect
+        if gesture.edges.isEmpty {
+            let size = size(atWidth: min(gesture.frame.width, visible.width), minimumHeight: gesture.frame.height)
+            let translated = CGRect(x: gesture.frame.minX + delta.x, y: gesture.frame.maxY + delta.y - size.height,
+                                    width: size.width, height: size.height)
+            frame = BarResizeEdges.clamp(translated, to: visible)
+        } else {
+            frame = gesture.edges.frame(from: gesture.frame, delta: delta, in: visible, minimumWidth: minimumWidth) {
+                size(atWidth: $0).height
+            }
+        }
+        panel.setFrame(frame, display: true)
+        placeStatus()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let panel = window as? BarPanel else { return }
+        let didAdjust = panel.isAdjustingFrame
+        if didAdjust {
+            updateFrame(for: event)
+            if let hostFrame = panel.hostFrame {
+                panel.preferredPlacement = BarPlacement.Offset(frame: panel.frame, relativeTo: hostFrame)
+            }
+        }
+        cancelFrameGesture()
+        if didAdjust { onSizeChange?() }
+    }
+
+    func cancelFrameGesture() {
+        frameGesture = nil
+        (window as? BarPanel)?.isAdjustingFrame = false
     }
 
     private var modelWidths: [CGFloat] {
@@ -364,7 +397,7 @@ final class BarView: NSVisualEffectView {
 
     /// Measure and place the same groups for both window sizing and actual drawing.
     private func controlLayout(width: CGFloat) -> ControlLayout {
-        let contentWidth = max(0, width - controlsInset - 8)
+        let contentWidth = max(0, width - controlsInset * 2)
         let reasoningFits = reasoningLabelWidth + sectionSpacing + sliderWidth <= contentWidth
         let reasoningSize = reasoningFits
             ? CGSize(width: reasoningLabelWidth + sectionSpacing + sliderWidth, height: 26)
@@ -388,7 +421,7 @@ final class BarView: NSVisualEffectView {
         for (index, size) in sizes.enumerated() {
             let isSection = index == reasoningIndex || index == speedIndex || index == recommendIndex
             var gap: CGFloat = x == controlsInset ? 0 : (isSection ? sectionSpacing * 2 + 1 : modelSpacing)
-            if x + gap + size.width > width - 8 && x > controlsInset {
+            if x + gap + size.width > width - controlsInset && x > controlsInset {
                 rows.append([])
                 rowHeights.append(0)
                 x = controlsInset
@@ -400,8 +433,8 @@ final class BarView: NSVisualEffectView {
             rowHeights[rowHeights.count - 1] = max(rowHeights.last ?? 0, size.height)
             x += gap + size.width
         }
-        let height = 4 + rowHeights.reduce(0, +) + CGFloat(rows.count - 1) * modelSpacing
-        var top = height - 2
+        let height = verticalInset * 2 + rowHeights.reduce(0, +) + CGFloat(rows.count - 1) * modelSpacing
+        var top = height - verticalInset
         for (row, indices) in rows.enumerated() {
             for index in indices {
                 frames[index].origin.y = top - (rowHeights[row] + frames[index].height) / 2
@@ -415,30 +448,30 @@ final class BarView: NSVisualEffectView {
     override func layout() {
         super.layout()
         let layout = controlLayout(width: bounds.width)
-        dragHandle.frame = CGRect(x: 6, y: bounds.height - 24, width: 16, height: 20)
-        for (index, model) in models.enumerated() { buttons[model.id]?.frame = layout.frames[index] }
+        let verticalOffset = max(0, (bounds.height - layout.size.height) / 2)
+        for (index, model) in models.enumerated() { buttons[model.id]?.frame = layout.frames[index].offsetBy(dx: 0, dy: verticalOffset) }
         let reasoningIndex = models.count
         let speedIndex = showSpeedControl ? models.count + 1 : nil
         let recommendIndex = models.count + (showSpeedControl ? 2 : 1)
         let optimizeIndex = recommendIndex + 1
 
         separator.isHidden = layout.separators[reasoningIndex] == nil
-        if let frame = layout.separators[reasoningIndex] { separator.frame = frame }
+        if let frame = layout.separators[reasoningIndex] { separator.frame = frame.offsetBy(dx: 0, dy: verticalOffset) }
 
         if let speedIndex {
             speedButton.isHidden = false
             speedSeparator.isHidden = layout.separators[speedIndex] == nil
-            if let frame = layout.separators[speedIndex] { speedSeparator.frame = frame }
-            speedButton.frame = layout.frames[speedIndex]
+            if let frame = layout.separators[speedIndex] { speedSeparator.frame = frame.offsetBy(dx: 0, dy: verticalOffset) }
+            speedButton.frame = layout.frames[speedIndex].offsetBy(dx: 0, dy: verticalOffset)
         } else {
             speedButton.isHidden = true
             speedSeparator.isHidden = true
         }
 
         advisorSeparator.isHidden = layout.separators[recommendIndex] == nil
-        if let frame = layout.separators[recommendIndex] { advisorSeparator.frame = frame }
+        if let frame = layout.separators[recommendIndex] { advisorSeparator.frame = frame.offsetBy(dx: 0, dy: verticalOffset) }
 
-        let reasoningFrame = layout.frames[reasoningIndex]
+        let reasoningFrame = layout.frames[reasoningIndex].offsetBy(dx: 0, dy: verticalOffset)
         let stackedReasoning = reasoningFrame.height > 26
         reasoningLabel.alignment = .left
         reasoningLabel.frame = CGRect(x: reasoningFrame.minX,
@@ -446,8 +479,8 @@ final class BarView: NSVisualEffectView {
                                       width: reasoningLabelWidth, height: 16)
         reasoningSlider.frame = CGRect(x: stackedReasoning ? reasoningFrame.minX : reasoningLabel.frame.maxX + sectionSpacing,
                                        y: reasoningFrame.minY, width: sliderWidth, height: stackedReasoning ? 24 : 26)
-        recommendButton.frame = layout.frames[recommendIndex]
-        optimizeButton.frame = layout.frames[optimizeIndex]
+        recommendButton.frame = layout.frames[recommendIndex].offsetBy(dx: 0, dy: verticalOffset)
+        optimizeButton.frame = layout.frames[optimizeIndex].offsetBy(dx: 0, dy: verticalOffset)
         placeStatus()
     }
 

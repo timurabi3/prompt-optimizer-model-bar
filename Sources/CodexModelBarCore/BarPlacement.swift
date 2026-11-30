@@ -38,23 +38,7 @@ public enum BarPlacement {
         let obstacles = [window] + flowWindows.map { $0.insetBy(dx: -4, dy: -4) }
         if normal.maxY <= window.minY, visibleFrame.contains(normal),
            !([window] + flowWindows).contains(where: { $0.intersects(normal) }) { return normal } // A shrinking HUD can clear the bar while its four-point margin still overlaps; return straight beneath Codex rather than detouring left. The margin only spaces an actually obstructed placement (Ethan, task 01a0d315-7d5e-7be0-bc08-80626ca0729b, 2026-11-05).
-        var regions = [visibleFrame]
-        for obstacle in obstacles { // Bound by both windows: right-of-Flow alone can cover Codex; do not restore that anchor-only rule (Ethan, task 01a0d315-7d5e-7be0-bc08-80626ca0729b, 2026-11-01).
-            regions = regions.flatMap { region -> [CGRect] in
-                let cut = region.intersection(obstacle)
-                guard !cut.isNull, cut.width > 0, cut.height > 0 else { return [region] }
-                return [CGRect(x: region.minX, y: region.minY, width: cut.minX - region.minX, height: region.height),
-                        CGRect(x: cut.maxX, y: region.minY, width: region.maxX - cut.maxX, height: region.height),
-                        CGRect(x: region.minX, y: region.minY, width: region.width, height: cut.minY - region.minY),
-                        CGRect(x: region.minX, y: cut.maxY, width: region.width, height: region.maxY - cut.maxY)]
-                    .filter { $0.width > 0 && $0.height > 0 }
-            }
-            regions = regions.enumerated().filter { index, region in
-                !regions.enumerated().contains { otherIndex, other in
-                    otherIndex != index && other.contains(region) && (other != region || otherIndex < index)
-                }
-            }.map(\.element)
-        }
+        let regions = clearRegions(in: visibleFrame, avoiding: obstacles)
         var best: CGRect?
         var bestBottomDistance = CGFloat.infinity
         var bestDistance = CGFloat.infinity
@@ -80,6 +64,68 @@ public enum BarPlacement {
             }
         }
         return best ?? normal // A screen filled by Codex has no outside slot; retain its existing top-edge last resort instead of hiding all controls.
+    }
+
+    /// Stores a user-adjusted frame relative to the window it follows.
+    public struct Offset {
+        private let origin: CGPoint
+        private let size: CGSize
+
+        public init(frame: CGRect, relativeTo window: CGRect) {
+            origin = CGPoint(x: frame.minX - window.midX, y: frame.minY - window.midY)
+            size = frame.size
+        }
+
+        public func frame(relativeTo window: CGRect) -> CGRect {
+            CGRect(origin: CGPoint(x: window.midX + origin.x, y: window.midY + origin.y), size: size)
+        }
+    }
+
+    /// Keep a user-adjusted bar as close as possible to its requested location. Preserve its size
+    /// where there is room, or reflow the controls into a smaller region when necessary.
+    public static func nearestClearFrame(to preferred: CGRect, in visibleFrame: CGRect,
+                                         avoiding obstacles: [CGRect],
+                                         sizeToFit: (CGSize) -> CGSize) -> CGRect? {
+        if visibleFrame.contains(preferred), !obstacles.contains(where: { $0.intersects(preferred) }) {
+            return preferred
+        }
+        var best: (frame: CGRect, resized: Bool, distance: CGFloat)?
+        for region in clearRegions(in: visibleFrame, avoiding: obstacles) {
+            let resized = preferred.width > region.width || preferred.height > region.height
+            let size = resized ? sizeToFit(region.size) : preferred.size
+            guard size.width <= region.width, size.height <= region.height else { continue }
+            let frame = CGRect(x: min(max(preferred.minX, region.minX), region.maxX - size.width),
+                               y: min(max(preferred.maxY - size.height, region.minY), region.maxY - size.height),
+                               width: size.width, height: size.height)
+            let dx = frame.minX - preferred.minX
+            let dy = frame.maxY - preferred.maxY
+            let distance = dx * dx + dy * dy
+            if best.map({ $0.resized != resized ? !resized : distance < $0.distance }) ?? true {
+                best = (frame, resized, distance)
+            }
+        }
+        return best?.frame
+    }
+
+    private static func clearRegions(in visibleFrame: CGRect, avoiding obstacles: [CGRect]) -> [CGRect] {
+        var regions = [visibleFrame]
+        for obstacle in obstacles { // Bound by both windows: right-of-Flow alone can cover Codex; do not restore that anchor-only rule (Ethan, task 01a0d315-7d5e-7be0-bc08-80626ca0729b, 2026-11-01).
+            regions = regions.flatMap { region -> [CGRect] in
+                let cut = region.intersection(obstacle)
+                guard !cut.isNull, cut.width > 0, cut.height > 0 else { return [region] }
+                return [CGRect(x: region.minX, y: region.minY, width: cut.minX - region.minX, height: region.height),
+                        CGRect(x: cut.maxX, y: region.minY, width: region.maxX - cut.maxX, height: region.height),
+                        CGRect(x: region.minX, y: region.minY, width: region.width, height: cut.minY - region.minY),
+                        CGRect(x: region.minX, y: cut.maxY, width: region.width, height: region.maxY - cut.maxY)]
+                    .filter { $0.width > 0 && $0.height > 0 }
+            }
+            regions = regions.enumerated().filter { index, region in
+                !regions.enumerated().contains { otherIndex, other in
+                    otherIndex != index && other.contains(region) && (other != region || otherIndex < index)
+                }
+            }.map(\.element)
+        }
+        return regions
     }
 
     /// True when windows in front leave less than half of `window` visible, so its bar hides rather than floating over them.

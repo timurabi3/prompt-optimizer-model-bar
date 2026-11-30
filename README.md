@@ -46,7 +46,7 @@
 
 ---
 
-Drag the grip at the left of the toolbar to move it to any display. The bar wraps into a smaller layout while manually positioned. Double-click the grip to restore automatic placement.
+Drag any empty area of the toolbar to move it. The toolbar follows its host window and snaps to clear space when available. Drag any edge or corner to resize it. Double-click an empty area to restore automatic placement and sizing.
 
 **Recommend Model** reads the active chat when the host exposes it through macOS Accessibility and conversation context is enabled. It uses the accessible transcript to interpret short follow-ups. The result shows whether chat context was included.
 

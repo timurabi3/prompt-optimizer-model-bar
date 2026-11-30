@@ -218,6 +218,33 @@ final class BarPlacementTests: XCTestCase {
     private let size = CGSize(width: 142, height: 216)
     private let codex = CGRect(x: 100, y: 400, width: 1400, height: 700)
 
+    func testAdjustedBarMovesWithItsHostAndKeepsItsSize() {
+        let window = CGRect(x: 320, y: 500, width: 800, height: 600)
+        let frame = CGRect(x: 410, y: 410, width: 480, height: 78)
+        let placement = BarPlacement.Offset(frame: frame, relativeTo: window)
+        let movedWindow = window.offsetBy(dx: 150, dy: -100)
+        let preferred = placement.frame(relativeTo: movedWindow)
+        XCTAssertEqual(preferred, frame.offsetBy(dx: 150, dy: -100))
+        let result = BarPlacement.nearestClearFrame(to: preferred, in: visible, avoiding: [movedWindow]) { _ in
+            XCTFail("The preferred frame already fits")
+            return preferred.size
+        }
+        XCTAssertEqual(result, preferred)
+    }
+
+    func testAdjustedBarSnapsOutOfItsHostAndReflowsWhenOnlyASideGapFits() throws {
+        let display = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let window = CGRect(x: 0, y: 60, width: 750, height: 710)
+        let dropped = CGRect(x: 576, y: 80, width: 400, height: 74)
+        let result = try XCTUnwrap(BarPlacement.nearestClearFrame(to: dropped, in: display, avoiding: [window]) { space in
+            CGSize(width: min(space.width, dropped.width), height: 90)
+        })
+        XCTAssertEqual(result, CGRect(x: 750, y: 64, width: 250, height: 90))
+        XCTAssertFalse(result.intersects(window))
+        XCTAssertTrue(display.contains(result))
+        XCTAssertNil(BarPlacement.nearestClearFrame(to: dropped, in: display, avoiding: [display]) { _ in dropped.size })
+    }
+
     func testCoverageNeedsMoreThanHalfTheWindowHidden() {
         let window = CGRect(x: 0, y: 0, width: 1000, height: 800)
         XCTAssertFalse(BarPlacement.isMostlyCovered(window, by: []))

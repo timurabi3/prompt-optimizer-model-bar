@@ -197,18 +197,33 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                     return bar.view.preferredSize
                 }
             )
-            bar.view.availableWidth = frame.width // Drawing uses the same width that fitted the selected clear region, never the last rejected candidate.
-            bar.view.obstructingWindows = [window.frame] + obstructingWindows // Floating notices must avoid the same Codex/Flow content as the toolbar.
-            if let topLeft = bar.panel.manualTopLeft {
-                let manualScreen = NSScreen.screens.first {
-                    $0.frame.contains(CGPoint(x: topLeft.x, y: topLeft.y - 1))
-                } ?? targetScreen
-                bar.panel.moveBar(to: topLeft, on: manualScreen)
-                frame = bar.panel.frame
-            } else if frame.intersects(CGRect(x: window.frame.minX, y: window.frame.maxY - 38,
-                                              width: min(100, window.frame.width), height: 38)) {
+            bar.panel.hostFrame = window.frame
+            bar.view.obstructingWindows = [window.frame] + obstructingWindows
+            if bar.panel.isAdjustingFrame {
+                // Keep tracking the host during a gesture without moving the bar out from under the pointer.
+                placedBarFrames.append(bar.panel.frame)
+                shownWindowIDs.insert(window.id)
+                continue
+            }
+            if let preferred = bar.panel.preferredPlacement?.frame(relativeTo: window.frame) {
+                let preferredScreen = screen(containing: preferred) ?? windowScreen
+                let preferredSize = bar.view.size(atWidth: preferred.width, minimumHeight: preferred.height)
+                let requested = CGRect(origin: preferred.origin, size: preferredSize)
+                if let clearFrame = BarPlacement.nearestClearFrame(
+                    to: requested, in: preferredScreen.visibleFrame, avoiding: [window.frame] + obstructingWindows,
+                    sizeToFit: { space in
+                        bar.view.size(atWidth: min(requested.width, space.width),
+                                      minimumHeight: min(requested.height, space.height))
+                    }
+                ) {
+                    frame = clearFrame
+                }
+            }
+            if frame.intersects(CGRect(x: window.frame.minX, y: window.frame.maxY - 38,
+                                       width: min(100, window.frame.width), height: 38)) {
                 frame.origin.y = max(targetScreen.visibleFrame.minY, window.frame.minY + 8)
             }
+            bar.view.availableWidth = frame.width
             bar.panel.place(frame: frame, obstructingWindows: snapshot.agentFlowPanelFrames) // Only Flow's panels raise the bar's level; other Codex windows are normal level, below it already.
             placedBarFrames.append(frame)
             shownWindowIDs.insert(window.id)
