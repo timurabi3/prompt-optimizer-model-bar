@@ -58,6 +58,32 @@
 
 ---
 
+## Codex Workflow Demos
+
+### Optimize a rough prompt and apply it in Codex
+
+Start with a rough draft, click **Optimize Prompt**, review the rewrite, then click **Apply to Codex**. The rewritten prompt lands back in the composer, ready to review and send.
+
+<p align="center">
+  <img src="docs/assets/demo-codex-prompt-optimization.gif" alt="A rough webhook retry request is rewritten into a structured prompt and applied to the unsent Codex draft" width="100%" />
+</p>
+
+[Watch the optimization demo in MP4](docs/assets/demo-codex-prompt-optimization.mp4)
+
+### Get a model recommendation for your draft
+
+Click **Recommend Model** to see a model, reasoning level, and explanation for the draft. **Apply Recommendation** updates the Codex selection while the draft stays in the composer.
+
+<p align="center">
+  <img src="docs/assets/demo-codex-model-recommendation.gif" alt="Codex Model Bar evaluates an unsent draft, recommends GPT-6.2-Astra with High reasoning, and applies the selection" width="100%" />
+</p>
+
+[Watch the recommendation demo in MP4](docs/assets/demo-codex-model-recommendation.mp4)
+
+*Illustrated workflows use native Model Bar panels, example results, and a staged Codex composer.*
+
+---
+
 ## Live Demos
 
 ### Automatic Host & Adaptive Theme Switching
