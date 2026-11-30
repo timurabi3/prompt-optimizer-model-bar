@@ -32,6 +32,8 @@
 
 ---
 
+> **Shoutout to Ethan Sarif-Kattan** for creating the original [Codex Model Bar](https://github.com/EthanSK/codex-model-bar). His macOS toolbar is the foundation of this fork.
+
 ## Install in 10 Seconds (macOS `.dmg`)
 
 <p align="center">
