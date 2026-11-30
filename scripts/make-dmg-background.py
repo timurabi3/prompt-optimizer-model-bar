@@ -5,7 +5,6 @@ for Prompt Optimizer & Model Recommender Bar, plus an optional framed Finder pre
 """
 
 import argparse
-import math
 import subprocess
 import tempfile
 from pathlib import Path
@@ -13,6 +12,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 FONT_TTC = "/System/Library/Fonts/HelveticaNeue.ttc"
+FINDER_ART = Path(__file__).with_name("dmg-aurora.jpg")
 APP_ICONS_DEFAULT = Path(__file__).resolve().parent.parent / "docs" / "assets" / "app-icon.png"
 SYSTEM_APPS_ICNS = Path("/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/ApplicationsFolderIcon.icns")
 
@@ -45,11 +45,8 @@ def add_glow(canvas: Image.Image, center: tuple[int, int], radius: int, rgba: tu
 
 def render_background(scale: int) -> Image.Image:
     w, h = 660 * scale, 440 * scale
-    canvas = draw_gradient(w, h, (17, 21, 31), (25, 32, 48))
-
-    # Subtle Claude copper (left) + Antigravity sapphire (right) studio glows
-    add_glow(canvas, (175 * scale, 224 * scale), 150 * scale, (201, 100, 66, 36))
-    add_glow(canvas, (485 * scale, 224 * scale), 160 * scale, (59, 130, 246, 44))
+    with Image.open(FINDER_ART) as artwork:
+        canvas = artwork.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
 
     d = ImageDraw.Draw(canvas)
 
@@ -67,18 +64,22 @@ def render_background(scale: int) -> Image.Image:
     # Drop-well cards centered horizontally at x=175 and x=485, shifted down slightly for icon+label balance
     well_w, well_h = 166 * scale, 168 * scale
     well_cy = 232 * scale
+    wells = Image.new("RGBA", canvas.size)
+    well_draw = ImageDraw.Draw(wells)
     for cx, accent in [(175 * scale, (201, 100, 66, 95)), (485 * scale, (91, 155, 255, 105))]:
         x0 = cx - well_w // 2
         y0 = well_cy - well_h // 2
         x1 = cx + well_w // 2
         y1 = well_cy + well_h // 2
-        d.rounded_rectangle(
+        well_draw.rounded_rectangle(
             [x0, y0, x1, y1],
             radius=20 * scale,
             fill=(255, 255, 255, 14),
             outline=accent,
             width=max(1, int(round(1.5 * scale))),
         )
+
+    canvas.alpha_composite(wells)
 
     # Smooth right-pointing gradient chevron/arrow between wells (x=275..385 at y=224)
     ay = 224 * scale
@@ -101,7 +102,7 @@ def render_background(scale: int) -> Image.Image:
     footer = "Universal macOS App (Apple Silicon & Intel) · Claude · Antigravity · Codex"
     ff = load_font(11 * scale, "medium")
     fb = d.textbbox((0, 0), footer, font=ff)
-    d.text(((w - (fb[2] - fb[0])) // 2, 396 * scale), footer, font=ff, fill=(142, 152, 174, 255))
+    d.text(((w - (fb[2] - fb[0])) // 2, 396 * scale), footer, font=ff, fill=(225, 233, 247, 255))
 
     return canvas
 
