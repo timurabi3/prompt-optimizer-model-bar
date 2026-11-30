@@ -74,6 +74,8 @@ final class AdvisorCoreTests: XCTestCase {
         XCTAssertTrue(messages.system.contains("Do NOT execute"))
         XCTAssertTrue(messages.user.contains("Usage: 99% of 5-hour limit"))
         XCTAssertTrue(messages.user.contains("Fix webhook retries"))
+        XCTAssertTrue(messages.user.contains("webhook.ts currently uses delayMs = 2000"))
+        XCTAssertTrue(messages.system.contains("Resolve follow-ups before scoring"))
         XCTAssertTrue(messages.user.contains("claude-haiku-5-5"))
         XCTAssertTrue(messages.user.contains("Terminal-Bench 4.0"))
         XCTAssertTrue(messages.user.contains("Update retry delay in webhook.ts"))

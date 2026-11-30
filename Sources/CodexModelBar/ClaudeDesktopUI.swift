@@ -204,57 +204,11 @@ enum ClaudeDesktopUI {
         return ClaudeModelParsing.selection(forButtonTitle: title, among: models)
     }
 
-    /// Reads visible recent conversation context from Claude Code's `Chat messages` group (bounded).
-    static func readConversationContext(in window: AXUIElement, maxChars: Int = 2_400) -> String? {
+    static func readConversationContext(in window: AXUIElement, excluding composer: AXUIElement, maxChars: Int) -> String? {
         guard let chatGroup = AX.first(in: window, limit: 3_000, where: { node in
             AX.role(node) == "AXGroup" && AX.title(node) == "Chat messages"
-        }) else {
-            return nil
-        }
-
-        let articles = AX.all(in: chatGroup, limit: 4_000, where: { node in
-            AX.string(node, kAXSubroleAttribute) == "AXDocumentArticle"
-        })
-
-        var snippets: [String] = []
-        if !articles.isEmpty {
-            for article in articles.suffix(5) {
-                let text = collectReadableText(in: article, nodeLimit: 350, charLimit: 600)
-                if !text.isEmpty { snippets.append(text) }
-            }
-        } else {
-            let text = collectReadableText(in: chatGroup, nodeLimit: 900, charLimit: maxChars)
-            if !text.isEmpty { snippets.append(text) }
-        }
-
-        let joined = snippets.joined(separator: "\n---\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !joined.isEmpty else { return nil }
-        if joined.count > maxChars {
-            return String(joined.suffix(maxChars))
-        }
-        return joined
-    }
-
-    static func collectReadableText(in root: AXUIElement, nodeLimit: Int, charLimit: Int) -> String {
-        var stack = [root]
-        var visited = 0
-        var pieces: [String] = []
-        var totalChars = 0
-
-        while let node = stack.popLast() {
-            visited += 1
-            if visited > nodeLimit || totalChars >= charLimit { break }
-            let role = AX.role(node)
-            if role == kAXStaticTextRole as String {
-                let text = AX.string(node, kAXValueAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty, text != "Copy", text != "Fork from here", text != "Read aloud" {
-                    pieces.append(text)
-                    totalChars += text.count + 1
-                }
-            }
-            stack.append(contentsOf: AX.children(node).reversed())
-        }
-        return pieces.joined(separator: " ")
+        }) else { return nil }
+        return ConversationExcerpt.read(from: chatGroup, excluding: composer, maxChars: maxChars)
     }
 
     static func menuItems(in window: AXUIElement) -> [AXUIElement] {

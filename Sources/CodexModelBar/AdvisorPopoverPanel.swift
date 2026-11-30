@@ -256,8 +256,9 @@ final class AdvisorPopoverCoordinator {
             }
             let metaText = subNotes.joined(separator: " · ")
 
+            let contextStatus = snapshot.conversationContext?.isEmpty == false ? "Chat context included" : "Draft only"
             let footerMeta = makeLabel(
-                "\(rec.evaluatedByModel) · \(String(format: "%.1fs", rec.latencySeconds))",
+                "\(contextStatus) · \(rec.evaluatedByModel) · \(String(format: "%.1fs", rec.latencySeconds))",
                 size: 10.5,
                 color: .tertiaryLabelColor
             )

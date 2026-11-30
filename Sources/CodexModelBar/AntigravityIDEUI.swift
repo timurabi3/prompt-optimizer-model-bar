@@ -64,52 +64,10 @@ enum AntigravityIDEUI {
         return AntigravityModelParsing.selection(forButtonDescription: modelButtonLabel(btn), among: models)
     }
 
-    /// Reads recent visible conversation turns from Antigravity's Agent panel (bounded, never scans code editor buffers).
-    static func readConversationContext(in window: AXUIElement, near composer: AXUIElement?, maxChars: Int = 2_400) -> String? {
-        var searchRoot: AXUIElement = window
-        if let composer {
-            var cursor: AXUIElement? = composer
-            for _ in 0..<8 {
-                guard let parent = cursor.flatMap(AX.parent) else { break }
-                cursor = parent
-                let role = AX.role(parent)
-                if role == "AXWebArea" {
-                    searchRoot = parent
-                    break
-                }
-                searchRoot = parent
-            }
-        }
-
-        var stack = [searchRoot]
-        var visited = 0
-        var pieces: [String] = []
-        var totalChars = 0
-
-        while let node = stack.popLast() {
-            visited += 1
-            if visited > 1_200 || totalChars >= maxChars { break }
-            let role = AX.role(node)
-            if role == kAXStaticTextRole as String {
-                let text = AX.string(node, kAXValueAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
-                if text.count >= 12,
-                   !text.hasPrefix("Select model"),
-                   text != "Add context",
-                   text != "New Conversation",
-                   text != "Pinned Conversations" {
-                    pieces.append(text)
-                    totalChars += text.count + 1
-                }
-            }
-            stack.append(contentsOf: AX.children(node).reversed())
-        }
-
-        let joined = pieces.suffix(18).joined(separator: "\n")
-        guard !joined.isEmpty else { return nil }
-        if joined.count > maxChars {
-            return String(joined.suffix(maxChars))
-        }
-        return joined
+    static func readConversationContext(near composer: AXUIElement, maxChars: Int) -> String? {
+        guard let agentPanel = ConversationExcerpt.ancestor(of: composer, matching: { AX.role($0) == "AXWebArea" })
+        else { return nil }
+        return ConversationExcerpt.read(from: agentPanel, excluding: composer, maxChars: maxChars)
     }
 
     static func popupMenuItems(for modelButton: AXUIElement) -> [AXUIElement] {

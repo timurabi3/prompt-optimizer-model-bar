@@ -46,6 +46,10 @@
 
 ---
 
+Drag the grip at the left of the toolbar to move it to any display. The bar wraps into a smaller layout while manually positioned. Double-click the grip to restore automatic placement.
+
+**Recommend Model** reads the active chat when the host exposes it through macOS Accessibility and conversation context is enabled. It uses the accessible transcript to interpret short follow-ups. The result shows whether chat context was included.
+
 ## Why Use It
 
 | Feature | What It Does |

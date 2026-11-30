@@ -186,7 +186,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             let targetScreen = flow.flatMap { screen(containing: $0) } ?? windowScreen
             let obstructingWindows = snapshot.agentFlowPanelFrames + shownWindows.filter { $0.id != window.id }.map(\.frame) + placedBarFrames // A covered window is left out: its bar is hidden and most of it cannot be seen, so a bar need not dodge it.
             bar.view.availableWidth = targetScreen.visibleFrame.width // Measure the normal horizontal row first; the placement rule compares both windows before choosing any narrower region.
-            let frame = BarPlacement.place(
+            var frame = BarPlacement.place(
                 window: window.frame,
                 visibleFrame: targetScreen.visibleFrame,
                 contentSize: bar.view.preferredSize,
@@ -199,6 +199,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             )
             bar.view.availableWidth = frame.width // Drawing uses the same width that fitted the selected clear region, never the last rejected candidate.
             bar.view.obstructingWindows = [window.frame] + obstructingWindows // Floating notices must avoid the same Codex/Flow content as the toolbar.
+            if let topLeft = bar.panel.manualTopLeft {
+                let manualScreen = NSScreen.screens.first {
+                    $0.frame.contains(CGPoint(x: topLeft.x, y: topLeft.y - 1))
+                } ?? targetScreen
+                bar.panel.moveBar(to: topLeft, on: manualScreen)
+                frame = bar.panel.frame
+            } else if frame.intersects(CGRect(x: window.frame.minX, y: window.frame.maxY - 38,
+                                              width: min(100, window.frame.width), height: 38)) {
+                frame.origin.y = max(targetScreen.visibleFrame.minY, window.frame.minY + 8)
+            }
             bar.panel.place(frame: frame, obstructingWindows: snapshot.agentFlowPanelFrames) // Only Flow's panels raise the bar's level; other Codex windows are normal level, below it already.
             placedBarFrames.append(frame)
             shownWindowIDs.insert(window.id)
@@ -893,7 +903,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                 windowBounds: bounds,
                 pid: app.processIdentifier,
                 models: hostModels,
-                includeContext: includeContext
+                includeContext: includeContext,
+                contextLimit: 2_400
             )
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }

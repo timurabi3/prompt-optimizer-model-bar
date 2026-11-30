@@ -20,7 +20,8 @@ enum DesktopPromptBridge {
         windowBounds: CGRect?,
         pid: pid_t,
         models: [CodexModel],
-        includeContext: Bool
+        includeContext: Bool,
+        contextLimit: Int = 24_000
     ) -> PromptSnapshot? {
         AX.enableWebAccessibility(pid: pid)
         guard let window = targetWindow(pid: pid, matching: windowBounds) else { return nil }
@@ -49,8 +50,8 @@ enum DesktopPromptBridge {
             let selection = CurrentModelMatcher.selection(forButtonTitle: buttonTitle, among: models)
             let displayName = models.first { $0.id == selection.modelID }?.displayName ?? selection.modelID
             let sessionTitle = AX.title(window).trimmingCharacters(in: .whitespacesAndNewlines)
-            let context = includeContext ? readCodexConversationContext(in: window, near: composer) : nil
-            Log.info("prompt-snapshot host=codex chars=\(promptText.count) hasContext=\(context != nil)")
+            let context = includeContext ? readCodexConversationContext(near: composer, maxChars: contextLimit) : nil
+            Log.info("prompt-snapshot host=codex chars=\(promptText.count) contextChars=\(context?.count ?? 0)")
             return PromptSnapshot(
                 host: .codex,
                 promptText: promptText,
@@ -78,8 +79,8 @@ enum DesktopPromptBridge {
             let selection = ClaudeModelParsing.selection(forButtonTitle: buttonTitle, among: models)
             let displayName = models.first { $0.id == selection.modelID }?.displayName ?? selection.modelID
             let usageText = located.usageButton.map(AX.title)
-            let context = includeContext ? ClaudeDesktopUI.readConversationContext(in: window) : nil
-            Log.info("prompt-snapshot host=claude chars=\(promptText.count) hasContext=\(context != nil)")
+            let context = includeContext ? ClaudeDesktopUI.readConversationContext(in: window, excluding: composer, maxChars: contextLimit) : nil
+            Log.info("prompt-snapshot host=claude chars=\(promptText.count) contextChars=\(context?.count ?? 0)")
             return PromptSnapshot(
                 host: .claudeDesktop,
                 promptText: promptText,
@@ -106,8 +107,8 @@ enum DesktopPromptBridge {
             let buttonLabel = located.modelButton.map(AntigravityIDEUI.modelButtonLabel) ?? ""
             let selection = AntigravityModelParsing.selection(forButtonDescription: buttonLabel, among: models)
             let displayName = models.first { $0.id == selection.modelID }?.displayName ?? selection.modelID
-            let context = includeContext ? AntigravityIDEUI.readConversationContext(in: window, near: composer) : nil
-            Log.info("prompt-snapshot host=antigravity chars=\(promptText.count) hasContext=\(context != nil)")
+            let context = includeContext ? AntigravityIDEUI.readConversationContext(near: composer, maxChars: contextLimit) : nil
+            Log.info("prompt-snapshot host=antigravity chars=\(promptText.count) contextChars=\(context?.count ?? 0)")
             return PromptSnapshot(
                 host: .antigravityIDE,
                 promptText: promptText,
@@ -297,33 +298,12 @@ enum DesktopPromptBridge {
         }
     }
 
-    private static func readCodexConversationContext(in window: AXUIElement, near composer: AXUIElement, maxChars: Int = 2_400) -> String? {
-        var ancestor = AX.parent(composer)
-        var conversationRoot: AXUIElement?
-        for _ in 0..<24 {
-            guard let node = ancestor else { break }
-            if AX.string(node, kAXSubroleAttribute) == "AXLandmarkRegion"
-                && AX.string(node, kAXDescriptionAttribute) == "Conversation" {
-                conversationRoot = node
-                break
-            }
-            ancestor = AX.parent(node)
-        }
-        let searchRoot = conversationRoot ?? window
-        let texts = AX.all(in: searchRoot, limit: 3_500) { node in
-            AX.role(node) == kAXStaticTextRole as String
-        }
-        let filtered = texts.compactMap { node -> String? in
-            let s = AX.string(node, kAXValueAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard s.count >= 4, s != "Work with Codex", s != "Do anything" else { return nil }
-            return s
-        }
-        guard !filtered.isEmpty else { return nil }
-        let joined = filtered.suffix(25).joined(separator: "\n")
-        if joined.count > maxChars {
-            return String(joined.suffix(maxChars))
-        }
-        return joined
+    private static func readCodexConversationContext(near composer: AXUIElement, maxChars: Int) -> String? {
+        guard let root = ConversationExcerpt.ancestor(of: composer, matching: { node in
+            AX.string(node, kAXSubroleAttribute) == "AXLandmarkRegion"
+                && (AX.string(node, kAXDescriptionAttribute) == "Conversation" || AX.title(node) == "Conversation")
+        }) else { return nil }
+        return ConversationExcerpt.read(from: root, excluding: composer, maxChars: maxChars)
     }
 
     private static func normalizeLineEndings(_ s: String) -> String {

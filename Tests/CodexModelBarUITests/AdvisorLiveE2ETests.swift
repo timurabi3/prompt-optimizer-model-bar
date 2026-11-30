@@ -32,15 +32,19 @@ final class AdvisorLiveE2ETests: XCTestCase {
             : loadedModels
         let service = AdvisorService()
 
+        let followUp = "Go ahead with that."
         let simpleSnapshot = PromptSnapshot(
             host: .codex,
-            promptText: "Fix the typo 'teh' -> 'the' in the docstring comment of formatDate() in DateUtils.swift."
+            promptText: followUp,
+            conversationContext: "User: Fix the typo 'teh' -> 'the' in the docstring comment of formatDate() in DateUtils.swift."
         )
         let complexSnapshot = PromptSnapshot(
             host: .codex,
-            promptText: """
-            Design and implement a lock-free distributed rate limiter across 4 stateless Go microservices backed by Redis Lua scripts and PostgreSQL advisory audit trails. \
-            Provide formal threat modeling for clock skew, replay attacks, split-brain quorum loss, and write chaos integration tests verifying atomic failover under concurrent burst load.
+            promptText: followUp,
+            conversationContext: """
+            User: Plan a lock-free distributed rate limiter across four stateless Go services with Redis Lua scripts             and PostgreSQL audit trails. Cover clock skew, replay, split-brain failover, and chaos tests under bursts.
+            Assistant: The plan must preserve atomic failover and prevent quota overshoot under concurrent traffic.             The user still needs implementation and verification across all four services.
+            User: Keep the current API stable. No global lock or downtime during migration.
             """
         )
 
