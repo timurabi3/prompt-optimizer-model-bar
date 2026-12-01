@@ -33,19 +33,22 @@ struct GeminiCompletionRequest: Equatable, Sendable {
     let configuration: GeminiTaskConfiguration
     let temperature: Double
     let expectJSON: Bool
+    let images: [PromptAttachment]
 
     init(
         systemPrompt: String,
         userPrompt: String,
         configuration: GeminiTaskConfiguration,
         temperature: Double = 0.15,
-        expectJSON: Bool = true
+        expectJSON: Bool = true,
+        images: [PromptAttachment] = []
     ) {
         self.systemPrompt = systemPrompt
         self.userPrompt = userPrompt
         self.configuration = configuration
         self.temperature = temperature
         self.expectJSON = expectJSON
+        self.images = images
     }
 }
 
@@ -99,11 +102,16 @@ protocol GeminiCompleting: Sendable {
         _ request: GeminiCompletionRequest,
         completion: @escaping (Result<GeminiCompletionResponse, Error>) -> Void
     ) -> GeminiRequestToken
+    func shutdown()
+}
+
+extension GeminiCompleting {
+    func shutdown() {}
 }
 
 /// Executes completions against authorized Gemini integrations:
 /// 1. Local / custom OpenAI-compatible proxies (e.g. `:8099` zcode-google-proxy, `:18094` ayra-antigravity-proxy)
-/// 2. Authorized Antigravity CLI ACP (`agy acp`, supporting Gemini 4 Neon XHigh)
+/// 2. Authorized Antigravity CLI ACP (`agy acp`, supporting Gemini 4 Neon XHigh & multimodal images)
 /// 3. Direct Google Gemini REST API using a Keychain-stored API key
 final class GeminiClient: GeminiCompleting, @unchecked Sendable {
     static let macLocalProxyEndpoints = [
@@ -119,6 +127,7 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
     private let session: URLSession
     private let credentialReader: (KeychainStore.Account) -> String?
     private let agyPathProvider: () -> String?
+    private let agyWorker = AgyACPWorker()
     private let proxyProbeCacheLock = NSLock()
     private var proxyProbeCache: [String: (models: [String], checkedAt: Date)] = [:]
 
@@ -130,6 +139,14 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
         self.session = session
         self.credentialReader = credentialReader
         self.agyPathProvider = agyPathProvider
+    }
+
+    deinit {
+        agyWorker.shutdown()
+    }
+
+    func shutdown() {
+        agyWorker.shutdown()
     }
 
     struct BackendStatus: Sendable {
@@ -426,6 +443,8 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
         token: GeminiRequestToken,
         completion: @escaping (Result<GeminiCompletionResponse, Error>) -> Void
     ) {
+        let deadline = started.addingTimeInterval(request.configuration.timeoutSeconds)
+        let hasVisionImages = request.images.contains(where: \.hasImagePayload)
         let configured = request.configuration.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let tunnelSet = Set(Self.tunnelFallbackProxyEndpoints.map { $0.lowercased() })
         let primaryProxies = Self.uniqueNormalizedEndpoints(
@@ -435,31 +454,124 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
         let fallbackProxies = Self.uniqueNormalizedEndpoints(Self.tunnelFallbackProxyEndpoints + [configured])
             .filter { !primarySet.contains($0.lowercased()) }
 
+        func isTimeoutOrCancelled(_ err: Error) -> Bool {
+            guard let geminiErr = err as? GeminiClientError else { return false }
+            switch geminiErr {
+            case .cancelled, .timeout:
+                return true
+            default:
+                return false
+            }
+        }
+
+        func requestWithRemainingTimeout() -> GeminiCompletionRequest? {
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining >= 3.0 else { return nil }
+            var cfg = request.configuration
+            cfg.timeoutSeconds = max(1.0, remaining)
+            return GeminiCompletionRequest(
+                systemPrompt: request.systemPrompt,
+                userPrompt: request.userPrompt,
+                configuration: cfg,
+                temperature: request.temperature,
+                expectJSON: request.expectJSON,
+                images: request.images
+            )
+        }
+
         func runRemainingFallbacks(afterError err: Error) {
             guard !token.isCancelled else {
                 completion(.failure(GeminiClientError.cancelled))
                 return
             }
-            for fallback in fallbackProxies {
-                let offered = probeProxyModelsSync(baseURL: fallback, forceRefresh: false)
+            if isTimeoutOrCancelled(err) {
+                completion(.failure(err))
+                return
+            }
+            guard let boundedRequest = requestWithRemainingTimeout() else {
+                completion(.failure(err))
+                return
+            }
+
+            if !hasVisionImages {
+                for fallback in fallbackProxies {
+                    let offered = probeProxyModelsSync(baseURL: fallback, forceRefresh: false)
+                    if Self.proxySupportsModel(modelID, offered: offered) {
+                        Log.info("gemini-route fallback=proxy endpoint=\(fallback) model=\(modelID) reason=\(err.localizedDescription)")
+                        runOpenAICompatible(
+                            baseURL: fallback,
+                            request: boundedRequest,
+                            modelID: modelID,
+                            started: started,
+                            token: token,
+                            completion: { proxyResult in
+                                switch proxyResult {
+                                case .success:
+                                    completion(proxyResult)
+                                case .failure(let proxyErr):
+                                    if !isTimeoutOrCancelled(proxyErr),
+                                       let apiRequest = requestWithRemainingTimeout(),
+                                       let apiKey = self.credentialReader(.geminiAPIKey),
+                                       !token.isCancelled {
+                                        Log.info("gemini-route fallback=gemini-api reason=\(proxyErr.localizedDescription)")
+                                        self.runDirectGeminiAPI(apiKey: apiKey, request: apiRequest, modelID: modelID, started: started, token: token, completion: completion)
+                                    } else {
+                                        completion(.failure(proxyErr))
+                                    }
+                                }
+                            }
+                        )
+                        return
+                    }
+                }
+            }
+
+            if let apiKey = self.credentialReader(.geminiAPIKey),
+               let apiRequest = requestWithRemainingTimeout() {
+                Log.info("gemini-route fallback=gemini-api reason=\(err.localizedDescription)")
+                self.runDirectGeminiAPI(apiKey: apiKey, request: apiRequest, modelID: modelID, started: started, token: token, completion: completion)
+            } else {
+                completion(.failure(err))
+            }
+        }
+
+        // Multimodal requests bypass text-only local proxies (:8099/:18094) and go directly to `agy acp` / Gemini API.
+        if !hasVisionImages {
+            // 1. Prefer fast Mac-local OpenAI-compatible proxies (e.g. :8099) when they serve `modelID`.
+            for endpoint in primaryProxies {
+                guard !token.isCancelled else { completion(.failure(GeminiClientError.cancelled)); return }
+                let offered = probeProxyModelsSync(baseURL: endpoint, forceRefresh: false)
                 if Self.proxySupportsModel(modelID, offered: offered) {
-                    Log.info("gemini-route fallback=proxy endpoint=\(fallback) model=\(modelID) reason=\(err.localizedDescription)")
+                    Log.info("gemini-route mode=auto transport=proxy endpoint=\(endpoint) model=\(modelID)")
                     runOpenAICompatible(
-                        baseURL: fallback,
+                        baseURL: endpoint,
                         request: request,
                         modelID: modelID,
                         started: started,
                         token: token,
-                        completion: { proxyResult in
-                            switch proxyResult {
+                        completion: { result in
+                            switch result {
                             case .success:
-                                completion(proxyResult)
-                            case .failure(let proxyErr):
-                                if let apiKey = self.credentialReader(.geminiAPIKey), !token.isCancelled {
-                                    Log.info("gemini-route fallback=gemini-api reason=\(proxyErr.localizedDescription)")
-                                    self.runDirectGeminiAPI(apiKey: apiKey, request: request, modelID: modelID, started: started, token: token, completion: completion)
+                                completion(result)
+                            case .failure(let err):
+                                guard !token.isCancelled else {
+                                    completion(.failure(GeminiClientError.cancelled))
+                                    return
+                                }
+                                if !isTimeoutOrCancelled(err),
+                                   let agyRequest = requestWithRemainingTimeout(),
+                                   let agyPath = self.agyPathProvider() {
+                                    Log.info("gemini-route fallback=agy reason=\(err.localizedDescription)")
+                                    self.runAgyACP(agyPath: agyPath, request: agyRequest, modelID: modelID, started: started, token: token) { agyResult in
+                                        switch agyResult {
+                                        case .success:
+                                            completion(agyResult)
+                                        case .failure(let agyErr):
+                                            runRemainingFallbacks(afterError: agyErr)
+                                        }
+                                    }
                                 } else {
-                                    completion(.failure(proxyErr))
+                                    runRemainingFallbacks(afterError: err)
                                 }
                             }
                         }
@@ -467,58 +579,11 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
                     return
                 }
             }
-            if let apiKey = self.credentialReader(.geminiAPIKey) {
-                Log.info("gemini-route fallback=gemini-api reason=\(err.localizedDescription)")
-                self.runDirectGeminiAPI(apiKey: apiKey, request: request, modelID: modelID, started: started, token: token, completion: completion)
-            } else {
-                completion(.failure(err))
-            }
         }
 
-        // 1. Prefer fast Mac-local OpenAI-compatible proxies (e.g. :8099) when they serve `modelID`.
-        for endpoint in primaryProxies {
-            guard !token.isCancelled else { completion(.failure(GeminiClientError.cancelled)); return }
-            let offered = probeProxyModelsSync(baseURL: endpoint, forceRefresh: false)
-            if Self.proxySupportsModel(modelID, offered: offered) {
-                Log.info("gemini-route mode=auto transport=proxy endpoint=\(endpoint) model=\(modelID)")
-                runOpenAICompatible(
-                    baseURL: endpoint,
-                    request: request,
-                    modelID: modelID,
-                    started: started,
-                    token: token,
-                    completion: { result in
-                        switch result {
-                        case .success:
-                            completion(result)
-                        case .failure(let err):
-                            guard !token.isCancelled else {
-                                completion(.failure(GeminiClientError.cancelled))
-                                return
-                            }
-                            if let agyPath = self.agyPathProvider() {
-                                Log.info("gemini-route fallback=agy reason=\(err.localizedDescription)")
-                                self.runAgyACP(agyPath: agyPath, request: request, modelID: modelID, started: started, token: token) { agyResult in
-                                    switch agyResult {
-                                    case .success:
-                                        completion(agyResult)
-                                    case .failure(let agyErr):
-                                        runRemainingFallbacks(afterError: agyErr)
-                                    }
-                                }
-                            } else {
-                                runRemainingFallbacks(afterError: err)
-                            }
-                        }
-                    }
-                )
-                return
-            }
-        }
-
-        // 2. Otherwise prefer local authorized Antigravity CLI (`agy acp`, fast on M5, supports Gemini 4 Neon XHigh).
+        // 2. Otherwise prefer local authorized Antigravity CLI (`agy acp`, supports Gemini 4 & multimodal vision).
         if let agyPath = agyPathProvider() {
-            Log.info("gemini-route mode=auto transport=agy-acp model=\(modelID)")
+            Log.info("gemini-route mode=auto transport=agy-acp model=\(modelID) images=\(request.images.filter(\.hasImagePayload).count)")
             runAgyACP(agyPath: agyPath, request: request, modelID: modelID, started: started, token: token) { agyResult in
                 switch agyResult {
                 case .success:
@@ -530,33 +595,38 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
             return
         }
 
-        // 3. Fall back to tunneled proxy (:18094) or direct Google Gemini REST API.
-        for endpoint in fallbackProxies {
-            guard !token.isCancelled else { completion(.failure(GeminiClientError.cancelled)); return }
-            let offered = probeProxyModelsSync(baseURL: endpoint, forceRefresh: false)
-            if Self.proxySupportsModel(modelID, offered: offered) {
-                Log.info("gemini-route mode=auto transport=proxy-fallback endpoint=\(endpoint) model=\(modelID)")
-                runOpenAICompatible(
-                    baseURL: endpoint,
-                    request: request,
-                    modelID: modelID,
-                    started: started,
-                    token: token,
-                    completion: { result in
-                        switch result {
-                        case .success:
-                            completion(result)
-                        case .failure(let err):
-                            if let apiKey = self.credentialReader(.geminiAPIKey), !token.isCancelled {
-                                Log.info("gemini-route fallback=gemini-api reason=\(err.localizedDescription)")
-                                self.runDirectGeminiAPI(apiKey: apiKey, request: request, modelID: modelID, started: started, token: token, completion: completion)
-                            } else {
-                                completion(.failure(err))
+        // 3. Fall back to tunneled proxy (:18094) for text-only requests or direct Google Gemini REST API.
+        if !hasVisionImages {
+            for endpoint in fallbackProxies {
+                guard !token.isCancelled else { completion(.failure(GeminiClientError.cancelled)); return }
+                let offered = probeProxyModelsSync(baseURL: endpoint, forceRefresh: false)
+                if Self.proxySupportsModel(modelID, offered: offered) {
+                    Log.info("gemini-route mode=auto transport=proxy-fallback endpoint=\(endpoint) model=\(modelID)")
+                    runOpenAICompatible(
+                        baseURL: endpoint,
+                        request: request,
+                        modelID: modelID,
+                        started: started,
+                        token: token,
+                        completion: { result in
+                            switch result {
+                            case .success:
+                                completion(result)
+                            case .failure(let err):
+                                if !isTimeoutOrCancelled(err),
+                                   let apiRequest = requestWithRemainingTimeout(),
+                                   let apiKey = self.credentialReader(.geminiAPIKey),
+                                   !token.isCancelled {
+                                    Log.info("gemini-route fallback=gemini-api reason=\(err.localizedDescription)")
+                                    self.runDirectGeminiAPI(apiKey: apiKey, request: apiRequest, modelID: modelID, started: started, token: token, completion: completion)
+                                } else {
+                                    completion(.failure(err))
+                                }
                             }
                         }
-                    }
-                )
-                return
+                    )
+                    return
+                }
             }
         }
 
@@ -639,15 +709,7 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
         urlRequest.setValue(apiKey, forHTTPHeaderField: "x-api-key")
         urlRequest.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
 
-        let payload: [String: Any] = [
-            "model": modelID,
-            "max_tokens": 4096,
-            "system": request.systemPrompt,
-            "messages": [
-                ["role": "user", "content": request.userPrompt],
-            ],
-            "temperature": request.temperature,
-        ]
+        let payload = Self.anthropicMessagesPayload(request: request, modelID: modelID)
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
             completion(.failure(GeminiClientError.transportFailed("Could not encode Anthropic Messages request body.")))
             return
@@ -731,228 +793,14 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
         token: GeminiRequestToken,
         completion: @escaping (Result<GeminiCompletionResponse, Error>) -> Void
     ) {
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("codex-model-bar-agy-\(UUID().uuidString)", isDirectory: true)
-        do {
-            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        } catch {
-            completion(.failure(GeminiClientError.transportFailed("Failed to create temp directory for agy: \(error.localizedDescription)")))
-            return
-        }
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: agyPath)
-        process.currentDirectoryURL = tempDir
-        process.arguments = [
-            "acp",
-            "--gemini-dir", tempDir.path,
-            "--include-default-customizations=false",
-            "--disable-telemetry",
-        ]
-        var env = ProcessInfo.processInfo.environment
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let existingPath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-        env["PATH"] = "\(home)/.gemini/bin:/opt/homebrew/bin:/usr/local/bin:\(existingPath)"
-        process.environment = env
-
-        let stdinPipe = Pipe()
-        let stdoutPipe = Pipe()
-        process.standardInput = stdinPipe
-        process.standardOutput = stdoutPipe
-        process.standardError = FileHandle.nullDevice
-
-        let cleanup = {
-            if process.isRunning {
-                process.terminate()
-                process.waitUntilExit()
-            }
-            try? FileManager.default.removeItem(at: tempDir)
-        }
-
-        var timedOut = false
-        let timeoutWork = DispatchWorkItem {
-            timedOut = true
-            cleanup()
-        }
-        token.setCancelHandler {
-            timeoutWork.cancel()
-            cleanup()
-        }
-
-        do {
-            try process.run()
-        } catch {
-            cleanup()
-            completion(.failure(GeminiClientError.transportFailed("Failed to launch agy: \(error.localizedDescription)")))
-            return
-        }
-        DispatchQueue.global(qos: .utility).asyncAfter(
-            deadline: .now() + request.configuration.timeoutSeconds,
-            execute: timeoutWork
+        agyWorker.run(
+            agyPath: agyPath,
+            request: request,
+            modelID: modelID,
+            started: started,
+            token: token,
+            completion: completion
         )
-
-        defer {
-            timeoutWork.cancel()
-            cleanup()
-        }
-
-        func sendRPC(_ object: [String: Any]) -> Bool {
-            guard var data = try? JSONSerialization.data(withJSONObject: object) else { return false }
-            data.append(0x0A)
-            do {
-                try stdinPipe.fileHandleForWriting.write(contentsOf: data)
-                return true
-            } catch {
-                return false
-            }
-        }
-
-        let combinedPrompt = """
-        [SYSTEM INSTRUCTIONS]
-        \(request.systemPrompt)
-
-        [TASK INPUT]
-        \(request.userPrompt)
-        """
-
-        guard sendRPC([
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": [
-                "protocolVersion": 1,
-                "clientCapabilities": [:] as [String: Any],
-                "clientInfo": ["name": "CodexModelBar", "version": AppInfo.version],
-            ],
-        ]) else {
-            completion(.failure(GeminiClientError.transportFailed("Failed writing ACP initialize request.")))
-            return
-        }
-
-        let stdoutHandle = stdoutPipe.fileHandleForReading
-        var lineBuffer = Data()
-        var sessionID: String?
-        var resolvedEffectiveModel = modelID
-        var chunks: [String] = []
-        var promptSent = false
-
-        while !token.isCancelled && !timedOut {
-            let chunk = stdoutHandle.availableData
-            if chunk.isEmpty { break }
-            lineBuffer.append(chunk)
-
-            while let nl = lineBuffer.firstIndex(of: 0x0A) {
-                let lineData = lineBuffer[lineBuffer.startIndex..<nl]
-                lineBuffer.removeSubrange(lineBuffer.startIndex...nl)
-                guard !lineData.isEmpty,
-                      let msg = (try? JSONSerialization.jsonObject(with: lineData)) as? [String: Any] else {
-                    continue
-                }
-
-                // Refuse any tool permission request so Gemini strictly evaluates/optimizes text only.
-                if let reqID = msg["id"], let method = msg["method"] as? String, method == "session/request_permission" {
-                    _ = sendRPC([
-                        "jsonrpc": "2.0",
-                        "id": reqID,
-                        "result": ["outcome": ["outcome": "cancelled"]],
-                    ])
-                    continue
-                }
-
-                if let msgID = msg["id"] as? Int {
-                    if let rpcError = msg["error"] as? [String: Any] {
-                        let errMsg = rpcError["message"] as? String ?? "ACP RPC error"
-                        completion(.failure(GeminiClientError.transportFailed(errMsg)))
-                        return
-                    }
-                    switch msgID {
-                    case 1:
-                        _ = sendRPC([
-                            "jsonrpc": "2.0",
-                            "id": 2,
-                            "method": "session/new",
-                            "params": ["cwd": tempDir.path, "mcpServers": [] as [Any]],
-                        ])
-                    case 2:
-                        let result = msg["result"] as? [String: Any]
-                        guard let sid = result?["sessionId"] as? String else {
-                            completion(.failure(GeminiClientError.transportFailed("agy ACP returned no sessionId.")))
-                            return
-                        }
-                        sessionID = sid
-                        if let modelsBlock = result?["models"] as? [String: Any],
-                           let avail = modelsBlock["availableModels"] as? [[String: Any]] {
-                            let ids = avail.compactMap { $0["modelId"] as? String }
-                            if let matched = Self.bestMatchingModelID(
-                                requested: modelID,
-                                available: ids,
-                                preferredReasoning: request.configuration.reasoningLevel
-                            ) {
-                                resolvedEffectiveModel = matched
-                            }
-                        }
-                        _ = sendRPC([
-                            "jsonrpc": "2.0",
-                            "id": 3,
-                            "method": "session/set_model",
-                            "params": ["sessionId": sid, "modelId": resolvedEffectiveModel],
-                        ])
-                    case 3:
-                        guard let sid = sessionID, !promptSent else { break }
-                        promptSent = true
-                        _ = sendRPC([
-                            "jsonrpc": "2.0",
-                            "id": 4,
-                            "method": "session/prompt",
-                            "params": [
-                                "sessionId": sid,
-                                "prompt": [["type": "text", "text": combinedPrompt]],
-                            ],
-                        ])
-                    case 4:
-                        let text = chunks.joined()
-                        let elapsed = Date().timeIntervalSince(started)
-                        Log.info("gemini-complete transport=agy-acp model=\(resolvedEffectiveModel) latency-ms=\(Int(elapsed * 1000)) chars=\(text.count)")
-                        completion(.success(GeminiCompletionResponse(
-                            text: text,
-                            modelUsed: resolvedEffectiveModel,
-                            transportUsed: "Antigravity CLI (agy)",
-                            latencySeconds: elapsed
-                        )))
-                        return
-                    default:
-                        break
-                    }
-                } else if msg["method"] as? String == "session/update",
-                          let params = msg["params"] as? [String: Any],
-                          let update = params["update"] as? [String: Any],
-                          update["sessionUpdate"] as? String == "agent_message_chunk",
-                          let content = update["content"] as? [String: Any],
-                          content["type"] as? String == "text",
-                          let textPart = content["text"] as? String {
-                    chunks.append(textPart)
-                }
-            }
-        }
-
-        if token.isCancelled {
-            completion(.failure(GeminiClientError.cancelled))
-        } else if timedOut {
-            completion(.failure(GeminiClientError.timeout(request.configuration.timeoutSeconds)))
-        } else {
-            let partial = chunks.joined()
-            if !partial.isEmpty && promptSent {
-                let elapsed = Date().timeIntervalSince(started)
-                completion(.success(GeminiCompletionResponse(
-                    text: partial,
-                    modelUsed: resolvedEffectiveModel,
-                    transportUsed: "Antigravity CLI (agy)",
-                    latencySeconds: elapsed
-                )))
-            } else {
-                completion(.failure(GeminiClientError.transportFailed("agy ACP exited unexpectedly (status \(process.terminationStatus)).")))
-            }
-        }
     }
 
     // MARK: - Direct Google Gemini REST API Transport
@@ -976,15 +824,7 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
 
-        var generationConfig: [String: Any] = ["temperature": request.temperature]
-        if request.expectJSON {
-            generationConfig["responseMimeType"] = "application/json"
-        }
-        let payload: [String: Any] = [
-            "systemInstruction": ["parts": [["text": request.systemPrompt]]],
-            "contents": [["role": "user", "parts": [["text": request.userPrompt]]]],
-            "generationConfig": generationConfig,
-        ]
+        let payload = Self.geminiAPIPayload(request: request)
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
             completion(.failure(GeminiClientError.transportFailed("Failed to encode Gemini API request.")))
             return
@@ -1018,7 +858,7 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
             proxyProbeCacheLock.lock()
             let cached = proxyProbeCache[key]
             proxyProbeCacheLock.unlock()
-            if let cached, Date().timeIntervalSince(cached.checkedAt) < 15 {
+            if let cached, Date().timeIntervalSince(cached.checkedAt) < 60 {
                 return cached.models
             }
         }
@@ -1125,11 +965,23 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
     }
 
     static func openAIChatPayload(request: GeminiCompletionRequest, modelID: String) -> [String: Any] {
+        let imageParts: [[String: Any]] = request.images.compactMap { img in
+            guard let data = img.imageData, !data.isEmpty else { return nil }
+            let mime = img.mimeType ?? "image/png"
+            return [
+                "type": "image_url",
+                "image_url": ["url": "data:\(mime);base64,\(data.base64EncodedString())"],
+            ]
+        }
+        let userContent: Any = imageParts.isEmpty
+            ? request.userPrompt
+            : ([["type": "text", "text": request.userPrompt]] + imageParts)
+
         var payload: [String: Any] = [
             "model": modelID,
             "messages": [
                 ["role": "system", "content": request.systemPrompt],
-                ["role": "user", "content": request.userPrompt],
+                ["role": "user", "content": userContent],
             ],
             "stream": false,
         ]
@@ -1147,6 +999,69 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
             payload["temperature"] = request.temperature
         }
         return payload
+    }
+
+    static func anthropicMessagesPayload(request: GeminiCompletionRequest, modelID: String) -> [String: Any] {
+        let imageBlocks: [[String: Any]] = request.images.compactMap { img in
+            guard let data = img.imageData, !data.isEmpty else { return nil }
+            let mime = img.mimeType ?? "image/png"
+            return [
+                "type": "image",
+                "source": [
+                    "type": "base64",
+                    "media_type": mime,
+                    "data": data.base64EncodedString(),
+                ],
+            ]
+        }
+        let userContent: Any = imageBlocks.isEmpty
+            ? request.userPrompt
+            : (imageBlocks + [["type": "text", "text": request.userPrompt]])
+
+        return [
+            "model": modelID,
+            "max_tokens": 4096,
+            "system": request.systemPrompt,
+            "messages": [
+                ["role": "user", "content": userContent],
+            ],
+            "temperature": request.temperature,
+        ]
+    }
+
+    static func geminiAPIPayload(request: GeminiCompletionRequest) -> [String: Any] {
+        var generationConfig: [String: Any] = ["temperature": request.temperature]
+        if request.expectJSON {
+            generationConfig["responseMimeType"] = "application/json"
+        }
+        var parts: [[String: Any]] = [["text": request.userPrompt]]
+        for img in request.images {
+            guard let data = img.imageData, !data.isEmpty else { continue }
+            parts.append([
+                "inlineData": [
+                    "mimeType": img.mimeType ?? "image/png",
+                    "data": data.base64EncodedString(),
+                ],
+            ])
+        }
+        return [
+            "systemInstruction": ["parts": [["text": request.systemPrompt]]],
+            "contents": [["role": "user", "parts": parts]],
+            "generationConfig": generationConfig,
+        ]
+    }
+
+    static func agyACPPromptBlocks(combinedPrompt: String, images: [PromptAttachment]) -> [[String: Any]] {
+        var blocks: [[String: Any]] = [["type": "text", "text": combinedPrompt]]
+        for img in images {
+            guard let data = img.imageData, !data.isEmpty else { continue }
+            blocks.append([
+                "type": "image",
+                "data": data.base64EncodedString(),
+                "mimeType": img.mimeType ?? "image/png",
+            ])
+        }
+        return blocks
     }
 
     static func filterDiscoveredGeminiModels(_ models: [String]) -> [String] {
@@ -1372,5 +1287,600 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
             return detail
         }
         return nil
+    }
+}
+
+/// Manages a warm, single-process `agy acp` session worker with per-request isolated `session/new`,
+/// idle auto-shutdown (180s), and clean teardown on cancellation, timeout, or app termination.
+private final class AgyACPWorker: @unchecked Sendable {
+    private let requestQueue = DispatchQueue(label: "com.codexmodelbar.agy-acp.request")
+    private let readerQueue = DispatchQueue(label: "com.codexmodelbar.agy-acp.reader", qos: .userInitiated)
+    private let stateLock = NSLock()
+    private let idleTimeoutSeconds: TimeInterval = 180
+
+    private var process: Process?
+    private var stdinHandle: FileHandle?
+    private var tempDir: URL?
+    private var activeAgyPath: String?
+    private var isInitialized = false
+    private var nextRPCID = 1
+    private var idleGeneration = 0
+    private var idleWorkItem: DispatchWorkItem?
+
+    private var pendingWaiters: [Int: (Result<[String: Any], Error>) -> Void] = [:]
+    private var activeSessionID: String?
+    private var activePromptID: Int?
+    private var activeChunks: [String] = []
+
+    deinit {
+        shutdown()
+    }
+
+    func run(
+        agyPath: String,
+        request: GeminiCompletionRequest,
+        modelID: String,
+        started: Date,
+        token: GeminiRequestToken,
+        completion: @escaping (Result<GeminiCompletionResponse, Error>) -> Void
+    ) {
+        requestQueue.async { [weak self] in
+            guard let self else { return }
+            guard !token.isCancelled else {
+                completion(.failure(GeminiClientError.cancelled))
+                return
+            }
+            self.executeRequest(
+                agyPath: agyPath,
+                request: request,
+                modelID: modelID,
+                started: started,
+                token: token,
+                completion: completion
+            )
+        }
+    }
+
+    func shutdown() {
+        let (proc, dir, waiters) = detachProcessState(failWaitersWith: GeminiClientError.cancelled)
+        for waiter in waiters {
+            waiter(.failure(GeminiClientError.cancelled))
+        }
+        cleanupDetached(process: proc, tempDir: dir)
+    }
+
+    // MARK: - Execution
+
+    private func executeRequest(
+        agyPath: String,
+        request: GeminiCompletionRequest,
+        modelID: String,
+        started: Date,
+        token: GeminiRequestToken,
+        completion: @escaping (Result<GeminiCompletionResponse, Error>) -> Void
+    ) {
+        cancelIdleShutdown()
+        let deadline = started.addingTimeInterval(request.configuration.timeoutSeconds)
+
+        func remainingTime() -> TimeInterval {
+            deadline.timeIntervalSinceNow
+        }
+
+        let wasWarm = hasWarmProcess(for: agyPath)
+        do {
+            try ensureInitialized(agyPath: agyPath, timeout: min(20.0, max(3.0, remainingTime())), token: token)
+        } catch {
+            tearDown(error: error)
+            completion(.failure(error))
+            return
+        }
+
+        var sessionResult: [String: Any]
+        do {
+            sessionResult = try createNewSession(timeout: min(15.0, max(2.0, remainingTime())), token: token)
+        } catch {
+            if wasWarm && !token.isCancelled && remainingTime() >= 5.0 {
+                // Warm process may have exited or rotated; respawn cleanly once.
+                tearDown(error: error)
+                do {
+                    try ensureInitialized(agyPath: agyPath, timeout: min(20.0, max(3.0, remainingTime())), token: token)
+                    sessionResult = try createNewSession(timeout: min(15.0, max(2.0, remainingTime())), token: token)
+                } catch {
+                    tearDown(error: error)
+                    completion(.failure(error))
+                    return
+                }
+            } else {
+                tearDown(error: error)
+                completion(.failure(error))
+                return
+            }
+        }
+
+        guard let sid = sessionResult["sessionId"] as? String else {
+            tearDown(error: GeminiClientError.transportFailed("agy ACP returned no sessionId."))
+            completion(.failure(GeminiClientError.transportFailed("agy ACP returned no sessionId.")))
+            return
+        }
+
+        var resolvedEffectiveModel = modelID
+        if let modelsBlock = sessionResult["models"] as? [String: Any],
+           let avail = modelsBlock["availableModels"] as? [[String: Any]] {
+            let ids = avail.compactMap { $0["modelId"] as? String }
+            if let matched = GeminiClient.bestMatchingModelID(
+                requested: modelID,
+                available: ids,
+                preferredReasoning: request.configuration.reasoningLevel
+            ) {
+                resolvedEffectiveModel = matched
+            }
+        }
+
+        do {
+            _ = try sendRPCAndWait(
+                method: "session/set_model",
+                params: ["sessionId": sid, "modelId": resolvedEffectiveModel],
+                timeout: min(10.0, max(2.0, remainingTime())),
+                totalTimeoutForError: request.configuration.timeoutSeconds,
+                token: token
+            )
+        } catch {
+            tearDown(error: error)
+            completion(.failure(error))
+            return
+        }
+
+        let combinedPrompt = """
+        [SYSTEM INSTRUCTIONS]
+        \(request.systemPrompt)
+        Do NOT call any tools, read files, or run shell commands; answer directly using only the provided text and inline images.
+
+        [TASK INPUT]
+        \(request.userPrompt)
+        """
+        let promptBlocks = GeminiClient.agyACPPromptBlocks(combinedPrompt: combinedPrompt, images: request.images)
+
+        let promptTimeout = remainingTime()
+        guard promptTimeout > 0.5 else {
+            completion(.failure(GeminiClientError.timeout(request.configuration.timeoutSeconds)))
+            return
+        }
+
+        do {
+            let chunks = try runPromptSession(
+                sessionID: sid,
+                promptBlocks: promptBlocks,
+                timeout: promptTimeout,
+                totalTimeoutForError: request.configuration.timeoutSeconds,
+                token: token
+            )
+            let text = chunks.joined()
+            let elapsed = Date().timeIntervalSince(started)
+            Log.info("gemini-complete transport=agy-acp model=\(resolvedEffectiveModel) warm=\(wasWarm) latency-ms=\(Int(elapsed * 1000)) chars=\(text.count)")
+            scheduleIdleShutdown()
+            completion(.success(GeminiCompletionResponse(
+                text: text,
+                modelUsed: resolvedEffectiveModel,
+                transportUsed: "Antigravity CLI (agy)",
+                latencySeconds: elapsed
+            )))
+        } catch {
+            // Reset worker after an interrupted/timed-out prompt so stale chunks never leak into the next session.
+            sendCancelNotification(sessionID: sid)
+            tearDown(error: error)
+            completion(.failure(error))
+        }
+    }
+
+    // MARK: - Process & RPC Lifecycle
+
+    private func hasWarmProcess(for agyPath: String) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return process?.isRunning == true && isInitialized && activeAgyPath == agyPath
+    }
+
+    private func ensureInitialized(agyPath: String, timeout: TimeInterval, token: GeminiRequestToken) throws {
+        if hasWarmProcess(for: agyPath) {
+            return
+        }
+        tearDown(error: GeminiClientError.cancelled)
+
+        let createdTempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("codex-model-bar-agy-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: createdTempDir, withIntermediateDirectories: true)
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: agyPath)
+        proc.currentDirectoryURL = createdTempDir
+        proc.arguments = [
+            "acp",
+            "--gemini-dir", createdTempDir.path,
+            "--include-default-customizations=false",
+            "--disable-telemetry",
+        ]
+        var env = ProcessInfo.processInfo.environment
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let existingPath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        env["PATH"] = "\(home)/.gemini/bin:/opt/homebrew/bin:/usr/local/bin:\(existingPath)"
+        proc.environment = env
+
+        let stdinPipe = Pipe()
+        let stdoutPipe = Pipe()
+        proc.standardInput = stdinPipe
+        proc.standardOutput = stdoutPipe
+        proc.standardError = FileHandle.nullDevice
+
+        do {
+            try proc.run()
+        } catch {
+            try? FileManager.default.removeItem(at: createdTempDir)
+            throw GeminiClientError.transportFailed("Failed to launch agy: \(error.localizedDescription)")
+        }
+
+        stateLock.lock()
+        self.process = proc
+        self.stdinHandle = stdinPipe.fileHandleForWriting
+        self.tempDir = createdTempDir
+        self.activeAgyPath = agyPath
+        self.isInitialized = false
+        self.nextRPCID = 1
+        stateLock.unlock()
+
+        let stdoutHandle = stdoutPipe.fileHandleForReading
+        readerQueue.async { [weak self] in
+            self?.readerLoop(for: proc, handle: stdoutHandle)
+        }
+
+        _ = try sendRPCAndWait(
+            method: "initialize",
+            params: [
+                "protocolVersion": 1,
+                "clientCapabilities": [:] as [String: Any],
+                "clientInfo": ["name": "CodexModelBar", "version": AppInfo.version],
+            ],
+            timeout: timeout,
+            totalTimeoutForError: timeout,
+            token: token
+        )
+
+        stateLock.lock()
+        if self.process === proc {
+            self.isInitialized = true
+        }
+        stateLock.unlock()
+    }
+
+    private func createNewSession(timeout: TimeInterval, token: GeminiRequestToken) throws -> [String: Any] {
+        stateLock.lock()
+        let cwdPath = tempDir?.path ?? FileManager.default.temporaryDirectory.path
+        stateLock.unlock()
+
+        return try sendRPCAndWait(
+            method: "session/new",
+            params: ["cwd": cwdPath, "mcpServers": [] as [Any]],
+            timeout: timeout,
+            totalTimeoutForError: timeout,
+            token: token
+        )
+    }
+
+    private func runPromptSession(
+        sessionID: String,
+        promptBlocks: [[String: Any]],
+        timeout: TimeInterval,
+        totalTimeoutForError: TimeInterval,
+        token: GeminiRequestToken
+    ) throws -> [String] {
+        stateLock.lock()
+        let rpcID = nextRPCID
+        nextRPCID += 1
+        activeSessionID = sessionID
+        activePromptID = rpcID
+        activeChunks = []
+        stateLock.unlock()
+
+        defer {
+            stateLock.lock()
+            if activePromptID == rpcID {
+                activeSessionID = nil
+                activePromptID = nil
+                activeChunks = []
+            }
+            stateLock.unlock()
+        }
+
+        _ = try sendRPCAndWait(
+            explicitID: rpcID,
+            method: "session/prompt",
+            params: [
+                "sessionId": sessionID,
+                "prompt": promptBlocks,
+            ],
+            timeout: timeout,
+            totalTimeoutForError: totalTimeoutForError,
+            token: token
+        )
+
+        stateLock.lock()
+        let collected = activeChunks
+        stateLock.unlock()
+        return collected
+    }
+
+    private func sendRPCAndWait(
+        explicitID: Int? = nil,
+        method: String,
+        params: [String: Any],
+        timeout: TimeInterval,
+        totalTimeoutForError: TimeInterval,
+        token: GeminiRequestToken
+    ) throws -> [String: Any] {
+        guard !token.isCancelled else {
+            throw GeminiClientError.cancelled
+        }
+
+        let semaphore = DispatchSemaphore(value: 0)
+        let outcomeLock = NSLock()
+        var outcome: Result<[String: Any], Error>?
+
+        func finishWait(_ result: Result<[String: Any], Error>) {
+            outcomeLock.lock()
+            let shouldSignal = (outcome == nil)
+            if shouldSignal {
+                outcome = result
+            }
+            outcomeLock.unlock()
+            if shouldSignal {
+                semaphore.signal()
+            }
+        }
+
+        stateLock.lock()
+        let rpcID = explicitID ?? {
+            let current = nextRPCID
+            nextRPCID += 1
+            return current
+        }()
+        pendingWaiters[rpcID] = finishWait
+        let handle = stdinHandle
+        stateLock.unlock()
+
+        token.setCancelHandler { [weak self] in
+            self?.popWaiter(id: rpcID)
+            finishWait(.failure(GeminiClientError.cancelled))
+        }
+
+        guard let handle, writeJSONLine([
+            "jsonrpc": "2.0",
+            "id": rpcID,
+            "method": method,
+            "params": params,
+        ], to: handle) else {
+            popWaiter(id: rpcID)
+            throw GeminiClientError.transportFailed("Failed writing ACP \(method) request.")
+        }
+
+        let waitResult = semaphore.wait(timeout: .now() + max(0.5, timeout))
+        popWaiter(id: rpcID)
+
+        if waitResult == .timedOut {
+            throw GeminiClientError.timeout(totalTimeoutForError)
+        }
+
+        outcomeLock.lock()
+        let resolved = outcome ?? .failure(GeminiClientError.transportFailed("ACP \(method) completed without result."))
+        outcomeLock.unlock()
+
+        let message = try resolved.get()
+        if let rpcError = message["error"] as? [String: Any] {
+            let errMsg = rpcError["message"] as? String ?? "ACP RPC error"
+            throw GeminiClientError.transportFailed(errMsg)
+        }
+        return message["result"] as? [String: Any] ?? [:]
+    }
+
+    private func sendCancelNotification(sessionID: String) {
+        stateLock.lock()
+        let handle = stdinHandle
+        stateLock.unlock()
+        guard let handle else { return }
+        _ = writeJSONLine([
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": ["sessionId": sessionID],
+        ], to: handle)
+    }
+
+    private func writeJSONLine(_ object: [String: Any], to handle: FileHandle) -> Bool {
+        guard var data = try? JSONSerialization.data(withJSONObject: object) else { return false }
+        data.append(0x0A)
+        do {
+            try handle.write(contentsOf: data)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func popWaiter(id: Int) {
+        stateLock.lock()
+        pendingWaiters.removeValue(forKey: id)
+        stateLock.unlock()
+    }
+
+    // MARK: - Reader & Idle Cleanup
+
+    private func readerLoop(for proc: Process, handle: FileHandle) {
+        var lineBuffer = Data()
+        while true {
+            let chunk = handle.availableData
+            if chunk.isEmpty { break }
+            lineBuffer.append(chunk)
+
+            while let nl = lineBuffer.firstIndex(of: 0x0A) {
+                let lineData = lineBuffer[lineBuffer.startIndex..<nl]
+                lineBuffer.removeSubrange(lineBuffer.startIndex...nl)
+                guard !lineData.isEmpty,
+                      let msg = (try? JSONSerialization.jsonObject(with: lineData)) as? [String: Any] else {
+                    continue
+                }
+                handleIncomingMessage(msg, from: proc)
+            }
+        }
+        handleReaderEOF(for: proc)
+    }
+
+    private func handleIncomingMessage(_ msg: [String: Any], from proc: Process) {
+        if let reqID = msg["id"], let method = msg["method"] as? String, method == "session/request_permission" {
+            stateLock.lock()
+            let handle = (self.process === proc) ? self.stdinHandle : nil
+            stateLock.unlock()
+            if let handle {
+                let options = (msg["params"] as? [String: Any])?["options"] as? [[String: Any]] ?? []
+                let rejectOption = options.first { opt in
+                    let kind = (opt["kind"] as? String ?? "").lowercased()
+                    let oid = (opt["optionId"] as? String ?? "").lowercased()
+                    return kind.contains("reject") || oid.contains("reject") || oid.contains("deny")
+                }
+                let outcomePayload: [String: Any]
+                if let optionID = rejectOption?["optionId"] as? String {
+                    outcomePayload = ["outcome": "selected", "optionId": optionID]
+                } else {
+                    outcomePayload = ["outcome": "cancelled"]
+                }
+                _ = writeJSONLine([
+                    "jsonrpc": "2.0",
+                    "id": reqID,
+                    "result": ["outcome": outcomePayload],
+                ], to: handle)
+            }
+            return
+        }
+
+        if let msgID = msg["id"] as? Int {
+            stateLock.lock()
+            let waiter = (self.process === proc) ? pendingWaiters.removeValue(forKey: msgID) : nil
+            stateLock.unlock()
+            waiter?(.success(msg))
+            return
+        }
+
+        if msg["method"] as? String == "session/update",
+           let params = msg["params"] as? [String: Any],
+           let update = params["update"] as? [String: Any],
+           update["sessionUpdate"] as? String == "agent_message_chunk",
+           let content = update["content"] as? [String: Any],
+           content["type"] as? String == "text",
+           let textPart = content["text"] as? String {
+            stateLock.lock()
+            if self.process === proc,
+               activePromptID != nil,
+               (activeSessionID == nil || (params["sessionId"] as? String) == activeSessionID || params["sessionId"] == nil) {
+                activeChunks.append(textPart)
+            }
+            stateLock.unlock()
+        }
+    }
+
+    private func handleReaderEOF(for proc: Process) {
+        stateLock.lock()
+        guard self.process === proc else {
+            stateLock.unlock()
+            return
+        }
+        let dir = tempDir
+        let waiters = Array(pendingWaiters.values)
+        pendingWaiters.removeAll()
+        process = nil
+        stdinHandle = nil
+        tempDir = nil
+        activeAgyPath = nil
+        isInitialized = false
+        activeSessionID = nil
+        activePromptID = nil
+        activeChunks = []
+        stateLock.unlock()
+
+        let err = GeminiClientError.transportFailed("agy ACP exited unexpectedly (status \(proc.terminationStatus)).")
+        for waiter in waiters {
+            waiter(.failure(err))
+        }
+        if let dir {
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    private func cancelIdleShutdown() {
+        stateLock.lock()
+        idleGeneration += 1
+        idleWorkItem?.cancel()
+        idleWorkItem = nil
+        stateLock.unlock()
+    }
+
+    private func scheduleIdleShutdown() {
+        stateLock.lock()
+        idleGeneration += 1
+        let expectedGen = idleGeneration
+        idleWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.requestQueue.async { [weak self] in
+                guard let self else { return }
+                self.stateLock.lock()
+                let shouldStop = (self.idleGeneration == expectedGen && self.activePromptID == nil)
+                self.stateLock.unlock()
+                if shouldStop {
+                    self.tearDown(error: GeminiClientError.cancelled)
+                }
+            }
+        }
+        idleWorkItem = item
+        stateLock.unlock()
+
+        DispatchQueue.global(qos: .utility).asyncAfter(
+            deadline: .now() + idleTimeoutSeconds,
+            execute: item
+        )
+    }
+
+    private func tearDown(error: Error) {
+        let (proc, dir, waiters) = detachProcessState(failWaitersWith: error)
+        for waiter in waiters {
+            waiter(.failure(error))
+        }
+        cleanupDetached(process: proc, tempDir: dir)
+    }
+
+    private func detachProcessState(failWaitersWith error: Error) -> (Process?, URL?, [(Result<[String: Any], Error>) -> Void]) {
+        stateLock.lock()
+        idleGeneration += 1
+        idleWorkItem?.cancel()
+        idleWorkItem = nil
+        let proc = process
+        let dir = tempDir
+        let waiters = Array(pendingWaiters.values)
+        pendingWaiters.removeAll()
+        process = nil
+        stdinHandle = nil
+        tempDir = nil
+        activeAgyPath = nil
+        isInitialized = false
+        activeSessionID = nil
+        activePromptID = nil
+        activeChunks = []
+        stateLock.unlock()
+        return (proc, dir, waiters)
+    }
+
+    private func cleanupDetached(process proc: Process?, tempDir dir: URL?) {
+        if let proc, proc.isRunning {
+            proc.terminate()
+            proc.waitUntilExit()
+        }
+        if let dir {
+            try? FileManager.default.removeItem(at: dir)
+        }
     }
 }

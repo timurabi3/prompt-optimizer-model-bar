@@ -62,7 +62,7 @@ final class AdvisorIntegrationTests: XCTestCase {
             exp.fulfill()
         }
         wait(for: [exp], timeout: 2.0)
-        XCTAssertEqual(client.lastRequest?.configuration.resolvedModelID, "gemini-4-neon-high")
+        XCTAssertEqual(client.lastRequest?.configuration.resolvedModelID, "gemini-4-hydrogen-medium")
     }
 
     func testAdvisorServiceOptimizePromptViaMockClient() {
@@ -483,5 +483,107 @@ final class AdvisorIntegrationTests: XCTestCase {
         XCTAssertEqual(GeminiClient.mapToGoogleAPIModelID("gemini-4-hydrogen-low"), "gemini-2.5-flash")
         XCTAssertEqual(GeminiClient.mapToGoogleAPIModelID("gemini-4-argon-medium"), "gemini-2.5-flash")
         XCTAssertEqual(GeminiClient.mapToGoogleAPIModelID("gemini-4-carbon-high"), "gemini-2.5-pro")
+    }
+
+    func testAdvisorServiceOptimizePromptForwardsSelectedVisionImages() {
+        let pngData = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let jpegData = Data([0xFF, 0xD8, 0xFF, 0xE0])
+        let composerImage = PromptAttachment(kind: .image, source: .composer, label: "composer.png", mimeType: "image/png", imageData: pngData)
+        let chatImage = PromptAttachment(kind: .image, source: .conversation, label: "chat.jpg", mimeType: "image/jpeg", imageData: jpegData)
+        let fileChip = PromptAttachment(kind: .file, source: .composer, label: "Package.swift")
+
+        let client = MockGeminiClient(result: .success(GeminiCompletionResponse(
+            text: #"{"optimized_prompt":"Updated prompt","changes_summary":["Clarified"]}"#,
+            modelUsed: "gemini-4-neon-xhigh",
+            transportUsed: "MockAgy",
+            latencySeconds: 0.3
+        )))
+        let service = AdvisorService(client: client)
+
+        let nonVisualExp = expectation(description: "non-visual-opt")
+        let nonVisualSnap = PromptSnapshot(
+            host: .antigravityIDE,
+            promptText: "Refactor retryHandler()",
+            attachments: [composerImage, chatImage, fileChip]
+        )
+        service.optimizePrompt(for: nonVisualSnap) { _ in nonVisualExp.fulfill() }
+        wait(for: [nonVisualExp], timeout: 2.0)
+        XCTAssertEqual(client.lastRequest?.images, [composerImage])
+
+        let visualExp = expectation(description: "visual-opt")
+        let visualSnap = PromptSnapshot(
+            host: .antigravityIDE,
+            promptText: "Fix the layout issue shown in the screenshot above",
+            attachments: [composerImage, chatImage, fileChip]
+        )
+        service.optimizePrompt(for: visualSnap) { _ in visualExp.fulfill() }
+        wait(for: [visualExp], timeout: 2.0)
+        XCTAssertEqual(client.lastRequest?.images, [composerImage, chatImage])
+    }
+
+    func testMultimodalPayloadsForOpenAIAnthropicGeminiAPIAndAgyACP() throws {
+        let pngData = Data([0x89, 0x50, 0x4E, 0x47])
+        let img = PromptAttachment(kind: .image, source: .composer, label: "shot.png", mimeType: "image/png", imageData: pngData)
+        let config = GeminiTaskConfiguration.defaultOptimization
+
+        let textOnlyReq = GeminiCompletionRequest(systemPrompt: "sys", userPrompt: "usr", configuration: config)
+        let textOnlyOpenAI = GeminiClient.openAIChatPayload(request: textOnlyReq, modelID: "gpt-4.1")
+        let textMessages = try XCTUnwrap(textOnlyOpenAI["messages"] as? [[String: Any]])
+        XCTAssertEqual(textMessages[1]["content"] as? String, "usr")
+
+        let mmReq = GeminiCompletionRequest(systemPrompt: "sys", userPrompt: "usr", configuration: config, images: [img])
+
+        let openAI = GeminiClient.openAIChatPayload(request: mmReq, modelID: "gpt-4.1")
+        let openAIMsgs = try XCTUnwrap(openAI["messages"] as? [[String: Any]])
+        let openAIUserParts = try XCTUnwrap(openAIMsgs[1]["content"] as? [[String: Any]])
+        XCTAssertEqual(openAIUserParts.count, 2)
+        XCTAssertEqual(openAIUserParts[0]["type"] as? String, "text")
+        XCTAssertEqual(openAIUserParts[1]["type"] as? String, "image_url")
+
+        let anthropic = GeminiClient.anthropicMessagesPayload(request: mmReq, modelID: "claude-sonnet-4-6")
+        let anthropicMsgs = try XCTUnwrap(anthropic["messages"] as? [[String: Any]])
+        let anthropicParts = try XCTUnwrap(anthropicMsgs[0]["content"] as? [[String: Any]])
+        XCTAssertEqual(anthropicParts.count, 2)
+        XCTAssertEqual(anthropicParts[0]["type"] as? String, "image")
+        XCTAssertEqual(anthropicParts[1]["type"] as? String, "text")
+
+        let geminiAPI = GeminiClient.geminiAPIPayload(request: mmReq)
+        let contents = try XCTUnwrap(geminiAPI["contents"] as? [[String: Any]])
+        let parts = try XCTUnwrap(contents[0]["parts"] as? [[String: Any]])
+        XCTAssertEqual(parts.count, 2)
+        XCTAssertNotNil(parts[1]["inlineData"])
+
+        let acpBlocks = GeminiClient.agyACPPromptBlocks(combinedPrompt: "sys + usr", images: [img])
+        XCTAssertEqual(acpBlocks.count, 2)
+        XCTAssertEqual(acpBlocks[0]["type"] as? String, "text")
+        XCTAssertEqual(acpBlocks[1]["type"] as? String, "image")
+        XCTAssertEqual(acpBlocks[1]["mimeType"] as? String, "image/png")
+        XCTAssertEqual(acpBlocks[1]["data"] as? String, pngData.base64EncodedString())
+    }
+
+    @MainActor func testAdvisorPopoverShowsAttachmentAndContextMetadata() {
+        _ = NSApplication.shared
+        let coordinator = AdvisorPopoverCoordinator()
+        defer { coordinator.close() }
+
+        let img = PromptAttachment(kind: .image, source: .composer, label: "shot.png", mimeType: "image/png", imageData: Data([0x89, 0x50, 0x4E, 0x47]))
+        let snap = PromptSnapshot(
+            host: .antigravityIDE,
+            promptText: "Fix screenshot",
+            conversationContext: "Earlier trace",
+            workspaceContext: "Workspace: Demo",
+            attachments: [img]
+        )
+        let opt = PromptOptimizationResult(
+            optimizedPrompt: "Inspect the attached UI screenshot and fix the button alignment.",
+            changesSummary: ["Grounded against attached screenshot"],
+            originalPrompt: "Fix screenshot",
+            optimizedByModel: "gemini-4-neon-xhigh",
+            latencySeconds: 2.1
+        )
+        coordinator.showOptimizationResult(opt, snapshot: snap, anchor: nil)
+        let meta = coordinator.metaLabelTextForTesting ?? ""
+        XCTAssertTrue(meta.contains("1 image"))
+        XCTAssertTrue(meta.contains("Chat context"))
     }
 }

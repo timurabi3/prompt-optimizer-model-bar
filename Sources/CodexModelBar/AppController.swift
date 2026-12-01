@@ -149,6 +149,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        advisorService.shutdown()
+    }
+
     // MARK: - Layout and visibility
 
     /// Positions or hides one bar per Codex or Claude Code window for the latest tracker snapshot.
@@ -841,7 +845,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                 windowBounds: bounds,
                 pid: app.processIdentifier,
                 models: hostModels,
-                includeContext: includeContext
+                includeContext: includeContext,
+                contextLimit: nil,
+                includeAttachments: true,
+                includeConversationImages: false
             )
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -920,7 +927,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                 pid: app.processIdentifier,
                 models: hostModels,
                 includeContext: includeContext,
-                contextLimit: 2_400
+                contextLimit: 8_000,
+                includeAttachments: true,
+                includeConversationImages: includeContext
             )
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }

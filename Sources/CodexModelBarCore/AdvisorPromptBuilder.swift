@@ -34,7 +34,7 @@ public enum AdvisorPromptBuilder {
 
         Decision Principles:
         1. Genuine Technical Evaluation: Analyze actual programming complexity, required domain knowledge, architectural coupling, debugging/root-cause difficulty, security/safety risks, and multi-file blast radius. Do NOT rely on naive prompt length or superficial buzzwords.
-        2. Minimum Sufficient Capability (Cost & Quota Discipline): Never default to flagship/highest-effort models out of caution. If a fast or mid-tier model (e.g., GPT-6-Luna, GPT-6.1 Terra, Claude Haiku 5.5, Gemini 3.8 Flash, Gemini 4 Argon, or GPT-6.2-Sol / Claude Sonnet 5.5 / Gemini 4 Carbon at low/medium effort) can complete the work reliably, recommend it and explain why a heavier tier is unnecessary.
+        2. Minimum Sufficient Capability (Cost & Quota Discipline): Never default to flagship/highest-effort models out of caution. If a fast or mid-tier model (e.g., GPT-6-Luna, GPT-6.1 Terra, Claude Haiku 5.5, Gemini 4 Hydrogen, or GPT-6.2-Sol / Claude Sonnet 5.5 / Gemini 4 Carbon at low/medium effort) can complete the work reliably, recommend it and explain why a heavier tier is unnecessary.
         3. Escalate Deliberately: Recommend flagship models (e.g., GPT-6.2-Astra, Claude Opus 5.5, Fable 5.2, Gemini 4 Neon, Orchestrator (Neon)) or high/xhigh/max reasoning ONLY when genuine architectural ambiguity, subtle concurrency/systems bugs, security-critical invariants, or sprawling cross-module reasoning demands it.
         4. Consider Model Strengths, Benchmarks & Subscription Usage: Weigh each model's documented benchmarks, context window, relative usage cost, and any active subscription usage pressure reported in the workspace.
         5. Use Only Available Models & Supported Efforts: You MUST choose `recommended_model_id` strictly from the live catalog below, and `reasoning_effort` strictly from that model's `supported_efforts` (including `"auto"` when a model's `supported_efforts` is `["auto"]`).
@@ -62,23 +62,32 @@ public enum AdvisorPromptBuilder {
         """
 
         let catalogEntries = catalog.map { profile -> [String: Any] in
-            [
+            var entry: [String: Any] = [
                 "id": profile.id,
                 "display_name": profile.displayName,
                 "tier": profile.tier.rawValue,
-                "legacy": profile.legacy,
                 "supported_efforts": profile.supportedEfforts,
                 "default_effort": profile.defaultEffort,
                 "context_window": profile.contextWindow,
                 "relative_usage_cost": profile.relativeUsageCost,
                 "reference_pricing": profile.referencePricing,
-                "benchmarks": profile.benchmarks,
-                "strengths": profile.strengths,
-                "weaknesses": profile.weaknesses,
                 "best_for": profile.bestFor,
             ]
+            if profile.legacy {
+                entry["legacy"] = true
+            }
+            if !profile.benchmarks.isEmpty {
+                entry["benchmarks"] = profile.benchmarks
+            }
+            if !profile.strengths.isEmpty {
+                entry["strengths"] = profile.strengths
+            }
+            if !profile.weaknesses.isEmpty {
+                entry["weaknesses"] = profile.weaknesses
+            }
+            return entry
         }
-        let catalogData = (try? JSONSerialization.data(withJSONObject: catalogEntries, options: [.prettyPrinted, .sortedKeys])) ?? Data("[]".utf8)
+        let catalogData = (try? JSONSerialization.data(withJSONObject: catalogEntries, options: [.sortedKeys])) ?? Data("[]".utf8)
         let catalogJSON = String(decoding: catalogData, as: UTF8.self)
 
         var lines: [String] = []
@@ -90,8 +99,16 @@ public enum AdvisorPromptBuilder {
         if let usage = snapshot.usageNotice, !usage.isEmpty {
             lines.append("Live subscription usage indicator: \(usage)")
         }
+        if let workspace = snapshot.workspaceContext, !workspace.isEmpty {
+            lines.append("Workspace: \(workspace)")
+        }
         if let title = snapshot.sessionTitle, !title.isEmpty {
             lines.append("Session title: \(title)")
+        }
+        if !snapshot.attachments.isEmpty {
+            let imageCount = snapshot.attachments.filter { $0.kind == .image }.count
+            let fileCount = snapshot.attachments.filter { $0.kind == .file }.count
+            lines.append("Attached media: \(imageCount) image(s), \(fileCount) file(s)")
         }
         if let context = snapshot.conversationContext, !context.isEmpty {
             lines.append("\nAccessible conversation excerpts (chronological, possibly incomplete):\n<<<CONTEXT\n\(context)\nCONTEXT>>>")
@@ -108,6 +125,11 @@ public enum AdvisorPromptBuilder {
     // MARK: - Prompt Optimization
 
     public static func buildOptimizationMessages(snapshot: PromptSnapshot) -> (system: String, user: String) {
+        let selectedAttachments = PromptMediaHelpers.selectAttachmentsForOptimization(
+            from: snapshot.attachments,
+            promptText: snapshot.promptText
+        )
+
         let system = """
         You are an expert Prompt Engineer optimizing coding-agent prompts for \(snapshot.host.displayName).
         Your goal is to rewrite the user's unsent draft so the target coding agent executes it with maximum clarity, technical precision, and downstream token efficiency.
@@ -116,8 +138,9 @@ public enum AdvisorPromptBuilder {
         1. Preserve Intent & Scope: Keep the user's exact goal, requirements, and boundaries. Do NOT invent new features, extra deliverables, or unrequested scope expansion.
         2. Preserve All Technical Artifacts Verbatim: Keep every URL, file path, symbol/function/variable name, CLI command, error string, version number, and code snippet intact unless fixing obvious surrounding phrasing.
         3. Preserve Language: Keep the prompt in the same language (or intentional bilingual/code-switched style) as the user's original draft.
-        4. Do NOT Execute: Never answer the prompt, simulate output, or claim you modified files. Only produce the improved prompt ready to send.
+        4. Do NOT Execute or Call Tools: Never answer the prompt, simulate output, claim you modified files, or invoke any shell/file/code tools. Only produce the improved prompt ready to send.
         5. Structure for Agent Execution: Clarify ambiguous pronouns/steps, organize constraints and acceptance/verification criteria cleanly, and trim redundant filler words so the coding agent wastes fewer tokens.
+        6. Attached Images & Visual Context: When images are attached inline, inspect them visually using only your own vision (never run scripts or tools to inspect image bytes) to capture exact error text, UI elements, symbols, colors, or layout details needed for precision. If an image attachment is listed as metadata-only (pixels unavailable), preserve explicit references to the attached image without guessing unseen visual details.
 
         Output strictly valid JSON matching this schema and nothing else:
         {
@@ -131,8 +154,34 @@ public enum AdvisorPromptBuilder {
 
         var lines: [String] = []
         lines.append("Target coding agent: \(snapshot.host.displayName)")
+        if let model = snapshot.currentModelDisplayName ?? snapshot.currentModelID {
+            let effortLabel = snapshot.currentEffort.map { " (effort: \($0))" } ?? ""
+            lines.append("Target model & effort: \(model)\(effortLabel)")
+        }
+        if let workspace = snapshot.workspaceContext, !workspace.isEmpty {
+            lines.append("Workspace / active file: \(workspace)")
+        }
         if let title = snapshot.sessionTitle, !title.isEmpty {
             lines.append("Active session: \(title)")
+        }
+        if !selectedAttachments.visionImages.isEmpty || !selectedAttachments.metadataOnly.isEmpty {
+            lines.append("\nAttached context:")
+            for (idx, img) in selectedAttachments.visionImages.enumerated() {
+                let dims = (img.width != nil && img.height != nil) ? ", \(img.width!)x\(img.height!)" : ""
+                lines.append("- Image \(idx + 1) (\(img.source.rawValue)\(dims)): \(img.label) [attached inline for visual inspection]")
+            }
+            for item in selectedAttachments.metadataOnly {
+                switch item.kind {
+                case .image:
+                    if item.hasImagePayload {
+                        lines.append("- Image (\(item.source.rawValue)): \(item.label) [present in chat history; pixels omitted because draft did not reference visual context]")
+                    } else {
+                        lines.append("- Image attachment detected in \(item.source.rawValue) (\(item.label)), raw pixels unavailable via macOS Accessibility — preserve reference without guessing contents")
+                    }
+                case .file:
+                    lines.append("- File (\(item.source.rawValue)): \(item.label)")
+                }
+            }
         }
         if let context = snapshot.conversationContext, !context.isEmpty {
             lines.append("\nRelevant conversation context (for disambiguating references only):\n<<<CONTEXT\n\(context)\nCONTEXT>>>")
