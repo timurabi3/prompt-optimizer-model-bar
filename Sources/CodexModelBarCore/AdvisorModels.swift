@@ -178,7 +178,7 @@ public enum AdvisorProvider: String, Codable, CaseIterable, Equatable, Hashable,
 
     public var defaultEvalModel: String {
         switch self {
-        case .gemini: return "gemini-4-neon"
+        case .gemini: return "gemini-4-hydrogen"
         case .openai: return "gpt-4.1-mini"
         case .anthropic: return "claude-haiku-4-5"
         case .openrouter: return "google/gemini-2.5-flash"
@@ -365,14 +365,14 @@ public struct GeminiTaskConfiguration: Codable, Equatable, Hashable, Sendable {
         return cleaned.isEmpty ? provider.defaultEndpoint : cleaned
     }
 
-    /// Evaluation uses Gemini 4 Neon (High) for strong complexity judgment and accurate routing.
+    /// Evaluation uses Gemini 4 Hydrogen (Medium) for fast, calibrated complexity judgment and routing.
     public static let defaultEvaluation = GeminiTaskConfiguration(
         provider: .gemini,
         transport: .auto,
-        model: "gemini-4-neon",
-        reasoningLevel: .high,
+        model: "gemini-4-hydrogen",
+        reasoningLevel: .medium,
         endpointURL: "http://127.0.0.1:8099/v1",
-        timeoutSeconds: 90
+        timeoutSeconds: 45
     )
 
     /// Optimization prioritizes intelligence & quality (Gemini 4 Neon XHigh via Antigravity CLI / proxy).

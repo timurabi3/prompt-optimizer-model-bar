@@ -187,7 +187,8 @@ final class AdvisorCoreTests: XCTestCase {
     }
 
     func testGeminiTaskConfigurationResolvesModelAndReasoningLevels() {
-        XCTAssertEqual(GeminiTaskConfiguration.defaultEvaluation.resolvedModelID, "gemini-4-neon-high")
+        XCTAssertEqual(GeminiTaskConfiguration.defaultEvaluation.resolvedModelID, "gemini-4-hydrogen-medium")
+        XCTAssertEqual(GeminiTaskConfiguration.defaultEvaluation.timeoutSeconds, 45)
         XCTAssertEqual(GeminiTaskConfiguration.defaultOptimization.resolvedModelID, "gemini-4-neon-xhigh")
         // Retired 3.8 Flash / Argon / gemini-flash remap cleanly to Gemini 4 Hydrogen, preserving XHigh.
         XCTAssertEqual(GeminiReasoningLevel.xhigh.resolvedModelID(baseModel: "gemini-3.8-flash"), "gemini-4-hydrogen-xhigh")
@@ -344,5 +345,110 @@ final class AdvisorCoreTests: XCTestCase {
         )
         XCTAssertEqual(anthropicConfig.resolvedModelID, "claude-sonnet-4-6")
         XCTAssertEqual(anthropicConfig.effectiveEndpointURL, "https://api.anthropic.com/v1")
+    }
+
+    func testPromptMediaHelpersSniffDecodeAndSelectionRules() {
+        let jpegPayload = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
+        XCTAssertEqual(PromptMediaHelpers.sniffImageMimeType(from: jpegPayload, fallback: "image/png"), "image/jpeg")
+
+        let pngPayload = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        XCTAssertEqual(PromptMediaHelpers.sniffImageMimeType(from: pngPayload, fallback: "image/jpeg"), "image/png")
+
+        let gifPayload = Data([0x47, 0x49, 0x46, 0x38, 0x39, 0x61])
+        XCTAssertEqual(PromptMediaHelpers.sniffImageMimeType(from: gifPayload, fallback: "image/png"), "image/gif")
+
+        let webpPayload = Data("RIFF\u{00}\u{00}\u{00}\u{00}WEBP".utf8)
+        XCTAssertEqual(PromptMediaHelpers.sniffImageMimeType(from: webpPayload, fallback: "image/png"), "image/webp")
+
+        // Antigravity wraps JPEG bytes in `data:image/png;base64,...` URIs; sniffing recovers image/jpeg.
+        let mislabeledURI = "data:image/png;base64,\(jpegPayload.base64EncodedString())"
+        let decoded = PromptMediaHelpers.decodeDataURIImage(mislabeledURI)
+        XCTAssertEqual(decoded?.mimeType, "image/jpeg")
+        XCTAssertEqual(decoded?.data, jpegPayload)
+
+        XCTAssertEqual(PromptMediaHelpers.localFileURL(fromAXURL: "file:///tmp/screen%201.png")?.path, "/tmp/screen 1.png")
+        XCTAssertEqual(PromptMediaHelpers.localFileURL(fromAXURL: "vscode-file://vscode-app/tmp/app.png")?.path, "/tmp/app.png")
+        XCTAssertNil(PromptMediaHelpers.localFileURL(fromAXURL: "https://example.com/a.png"))
+
+        XCTAssertTrue(PromptMediaHelpers.promptReferencesVisualContext("fix the bug in the attached screenshot"))
+        XCTAssertTrue(PromptMediaHelpers.promptReferencesVisualContext("schau dir das Bild oben an"))
+        XCTAssertTrue(PromptMediaHelpers.promptReferencesVisualContext("ekran görüntüsündeki hatayı düzelt"))
+        XCTAssertFalse(PromptMediaHelpers.promptReferencesVisualContext("rename foo to bar in utils.swift"))
+
+        let compImg = PromptAttachment(kind: .image, source: .composer, label: "composer.png", mimeType: "image/png", imageData: pngPayload)
+        let chatImg = PromptAttachment(kind: .image, source: .conversation, label: "chat.jpg", mimeType: "image/jpeg", imageData: jpegPayload)
+        let blobImg = PromptAttachment(kind: .image, source: .composer, label: "blob-preview", mimeType: "image/png", imageData: nil)
+        let swiftFile = PromptAttachment(kind: .file, source: .composer, label: "AppController.swift")
+
+        let nonVisual = PromptMediaHelpers.selectAttachmentsForOptimization(
+            from: [compImg, chatImg, blobImg, swiftFile],
+            promptText: "rename foo to bar in utils.swift"
+        )
+        XCTAssertEqual(nonVisual.visionImages, [compImg])
+        XCTAssertEqual(nonVisual.metadataOnly, [chatImg, blobImg, swiftFile])
+
+        let visual = PromptMediaHelpers.selectAttachmentsForOptimization(
+            from: [compImg, chatImg, blobImg, swiftFile],
+            promptText: "fix the error shown in the attached screenshot"
+        )
+        XCTAssertEqual(visual.visionImages, [compImg, chatImg])
+        XCTAssertEqual(visual.metadataOnly, [blobImg, swiftFile])
+
+        XCTAssertEqual(
+            PromptMediaHelpers.parseAntigravityWorkspaceContext(windowTitle: "All my Ai Projects — Antigravity Settings"),
+            "Workspace: All my Ai Projects · Active tab: Antigravity Settings"
+        )
+    }
+
+    func testEvaluationAdaptiveContextBudgetAndCompactCatalog() {
+        XCTAssertEqual(PromptMediaHelpers.recommendedEvaluationContextLimit(forDraft: "Go ahead with that."), 10_000)
+        XCTAssertEqual(PromptMediaHelpers.recommendedEvaluationContextLimit(forDraft: String(repeating: "a", count: 400)), 5_000)
+        XCTAssertEqual(PromptMediaHelpers.recommendedEvaluationContextLimit(forDraft: String(repeating: "a", count: 1_800)), 2_500)
+
+        let catalog = ModelKnowledgeBase.effectiveCatalog(for: .claudeDesktop, liveModels: [], overrideURL: nil)
+        let snapshot = PromptSnapshot(
+            host: .claudeDesktop,
+            promptText: "fix the screenshot bug",
+            workspaceContext: "Workspace: 70_AI_Prompt_Advisor · Active tab: AdvisorService.swift",
+            attachments: [
+                PromptAttachment(kind: .image, source: .composer, label: "shot.png", mimeType: "image/png", imageData: Data([0x89, 0x50, 0x4E, 0x47])),
+                PromptAttachment(kind: .file, source: .composer, label: "AdvisorService.swift"),
+            ]
+        )
+        let messages = AdvisorPromptBuilder.buildEvaluationMessages(snapshot: snapshot, catalog: catalog)
+        XCTAssertFalse(messages.user.contains("\n  \"id\" :"))
+        XCTAssertTrue(messages.user.contains("claude-sonnet-5-5"))
+        XCTAssertTrue(messages.user.contains("Terminal-Bench 4.0"))
+        XCTAssertTrue(messages.user.contains("Workspace: 70_AI_Prompt_Advisor"))
+        XCTAssertTrue(messages.user.contains("1 image(s)"))
+        XCTAssertTrue(messages.user.contains("1 file(s)"))
+    }
+
+    func testOptimizationMessagesIncludeWorkspaceTargetModelAndAttachments() {
+        let pngPayload = Data([0x89, 0x50, 0x4E, 0x47])
+        let composerImage = PromptAttachment(kind: .image, source: .composer, label: "error-dialog.png", mimeType: "image/png", imageData: pngPayload, width: 800, height: 600)
+        let metadataOnlyBlob = PromptAttachment(kind: .image, source: .composer, label: "clipboard-preview.png", mimeType: nil, imageData: nil)
+        let attachedSwift = PromptAttachment(kind: .file, source: .composer, label: "AppController.swift")
+
+        let snapshot = PromptSnapshot(
+            host: .claudeDesktop,
+            promptText: "Fix the error shown in the attached picture",
+            currentModelID: "claude-sonnet-5-5",
+            currentModelDisplayName: "Sonnet 5.5",
+            currentEffort: "high",
+            sessionTitle: "Fix dialog",
+            conversationContext: "User: previously checked GeminiClient.swift",
+            workspaceContext: "Workspace: All my Ai Projects · Active tab: AppController.swift",
+            attachments: [composerImage, metadataOnlyBlob, attachedSwift]
+        )
+        let built = AdvisorPromptBuilder.buildOptimizationMessages(snapshot: snapshot)
+
+        XCTAssertTrue(built.system.contains("Attached Images & Visual Context"))
+        XCTAssertTrue(built.user.contains("Sonnet 5.5"))
+        XCTAssertTrue(built.user.contains("high"))
+        XCTAssertTrue(built.user.contains("Workspace: All my Ai Projects · Active tab: AppController.swift"))
+        XCTAssertTrue(built.user.contains("error-dialog.png"))
+        XCTAssertTrue(built.user.contains("clipboard-preview.png"))
+        XCTAssertTrue(built.user.contains("AppController.swift"))
     }
 }

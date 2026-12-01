@@ -9,6 +9,10 @@ final class AdvisorService: @unchecked Sendable {
         self.client = client
     }
 
+    func shutdown() {
+        client.shutdown()
+    }
+
     @discardableResult
     func recommendModel(
         for snapshot: PromptSnapshot,
@@ -56,13 +60,18 @@ final class AdvisorService: @unchecked Sendable {
         configuration: GeminiTaskConfiguration = AdvisorPreferences.optimizationConfig,
         completion: @escaping (Result<PromptOptimizationResult, Error>) -> Void
     ) -> GeminiRequestToken {
+        let selectedAttachments = PromptMediaHelpers.selectAttachmentsForOptimization(
+            from: snapshot.attachments,
+            promptText: snapshot.promptText
+        )
         let messages = AdvisorPromptBuilder.buildOptimizationMessages(snapshot: snapshot)
         let request = GeminiCompletionRequest(
             systemPrompt: messages.system,
             userPrompt: messages.user,
             configuration: configuration,
             temperature: 0.2,
-            expectJSON: true
+            expectJSON: true,
+            images: selectedAttachments.visionImages
         )
         return client.complete(request) { result in
             switch result {

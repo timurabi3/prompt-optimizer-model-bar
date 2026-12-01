@@ -182,6 +182,104 @@ final class AdvisorLiveE2ETests: XCTestCase {
         XCTAssertTrue(opt.optimizedPrompt.contains("jobRunner.swift"))
     }
 
+    func testLiveWarmRecommendationLatencyAndMultimodalOptimization() throws {
+        try requireLiveE2E()
+
+        let service = AdvisorService()
+        defer { service.shutdown() }
+
+        let codexModels = ModelKnowledgeBase.builtInProfiles
+            .filter { $0.hostApps.contains(.codex) && !$0.legacy }
+            .map { $0.asCodexModel() }
+
+        let simpleSnap = PromptSnapshot(
+            host: .codex,
+            promptText: "Go ahead with that.",
+            conversationContext: "User: Fix the typo 'teh' -> 'the' in the docstring comment of formatDate() in DateUtils.swift."
+        )
+        let simpleRec = try awaitRecommend(
+            service: service,
+            snapshot: simpleSnap,
+            liveModels: codexModels,
+            configuration: .defaultEvaluation,
+            timeout: 45
+        )
+        print("[E2E-WARM-REC-1-SIMPLE] by=\(simpleRec.evaluatedByModel) rec=\(simpleRec.recommendedModelID)/\(simpleRec.reasoningEffort) c=\(simpleRec.complexityScore) latency=\(String(format: "%.2f", simpleRec.latencySeconds))s")
+        XCTAssertLessThanOrEqual(simpleRec.complexityScore, 3)
+        XCTAssertEqual(simpleRec.recommendedModelID, "gpt-6-luna")
+
+        let complexSnap = PromptSnapshot(
+            host: .codex,
+            promptText: "Go ahead with that.",
+            conversationContext: """
+            User: Plan a lock-free distributed rate limiter across four stateless Go services with Redis Lua scripts and PostgreSQL audit trails. Cover clock skew, replay, split-brain failover, and chaos tests under bursts.
+            Assistant: Implementation and verification remain across all four services. Keep API backward-compatible with zero downtime.
+            """
+        )
+        let complexRec = try awaitRecommend(
+            service: service,
+            snapshot: complexSnap,
+            liveModels: codexModels,
+            configuration: .defaultEvaluation,
+            timeout: 45
+        )
+        print("[E2E-WARM-REC-2-COMPLEX] by=\(complexRec.evaluatedByModel) rec=\(complexRec.recommendedModelID)/\(complexRec.reasoningEffort) c=\(complexRec.complexityScore) latency=\(String(format: "%.2f", complexRec.latencySeconds))s")
+        XCTAssertGreaterThanOrEqual(complexRec.complexityScore, 7)
+        XCTAssertEqual(complexRec.recommendedModelID, "gpt-6.2-astra")
+        XCTAssertLessThan(complexRec.latencySeconds, 15.0, "Warm agy recommendation should complete well under 15s")
+
+        let redPNG = try makeSolidPNGData(width: 16, height: 16, color: NSColor(red: 1, green: 0, blue: 0, alpha: 1))
+        let imgAttachment = PromptAttachment(
+            kind: .image,
+            source: .composer,
+            label: "color-sample.png",
+            mimeType: "image/png",
+            imageData: redPNG,
+            width: 16,
+            height: 16
+        )
+        let optSnap = PromptSnapshot(
+            host: .antigravityIDE,
+            promptText: "Make the button match the color in the attached picture",
+            workspaceContext: "Workspace: DemoApp · Active tab: ButtonStyle.swift",
+            attachments: [imgAttachment]
+        )
+        let opt = try awaitOptimize(
+            service: service,
+            snapshot: optSnap,
+            configuration: .defaultOptimization,
+            timeout: 120
+        )
+        print("[E2E-MULTIMODAL-OPT] by=\(opt.optimizedByModel) latency=\(String(format: "%.2f", opt.latencySeconds))s prompt=\(opt.optimizedPrompt)")
+        XCTAssertTrue(opt.optimizedPrompt.localizedCaseInsensitiveContains("red"), "Expected multimodal vision to detect red color in attached PNG; got: \(opt.optimizedPrompt)")
+        let preservesAttachmentRef = opt.optimizedPrompt.localizedCaseInsensitiveContains("image")
+            || opt.optimizedPrompt.localizedCaseInsensitiveContains("picture")
+            || opt.optimizedPrompt.localizedCaseInsensitiveContains("attach")
+            || opt.optimizedPrompt.localizedCaseInsensitiveContains("color-sample")
+        XCTAssertTrue(preservesAttachmentRef, "Expected optimized prompt to preserve attachment reference; got: \(opt.optimizedPrompt)")
+    }
+
+    private func makeSolidPNGData(width: Int, height: Int, color: NSColor) throws -> Data {
+        let rep = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: width,
+            pixelsHigh: height,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        color.setFill()
+        NSRect(x: 0, y: 0, width: width, height: height).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+    }
+
     func testLiveCodexDesktopRoundTrip() throws {
         try requireLiveE2E()
         XCTAssertTrue(AX.isTrusted, "Accessibility access must be granted to run Desktop E2E tests")

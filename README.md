@@ -58,8 +58,8 @@ Drag any empty area of the toolbar to move it. The toolbar follows its host wind
 | :--- | :--- |
 | **Per-App Model Isolation** | Shows **only** Anthropic models on Claude Code, native Gemini/Claude/Orchestrator models on Antigravity IDE, and GPT models on Codex — never leaking one app's buttons onto another. |
 | **Automatic Light / Dark Theme** | Matches bright Claude Desktop (`#FFFFFF`, warm copper accent) and dark Antigravity IDE (`#1F1F1F`, sapphire accent) with **zero Screen Recording permission**. Right-click → **Appearance** to override anytime. |
-| **Recommend Model** | Evaluates your unsent draft's engineering complexity against live model capabilities, effort levels, and quota cost — and applies the winning pick back to your composer in one click. |
-| **Optimize Prompt** | Rewrites rough shorthand prompts into structured, specification-grade instructions while preserving code identifiers, file paths, URLs, and your language — then swaps it into the composer with **Apply** (plus 1-click **Restore Original**). |
+| **Recommend Model** | Evaluates your unsent draft's engineering complexity against live model capabilities, effort levels, and quota cost via a warm `agy acp` worker — and applies the winning pick back to your composer in one click. |
+| **Optimize Prompt** | Reads your draft, attached composer/chat images (multimodal vision), file chips, workspace/tab title, target model, and conversation history to rewrite shorthand prompts into specification-grade instructions — then swaps into the composer with **Apply** (plus 1-click **Restore Original**). |
 | **Native AppKit Speed & Privacy** | Pure macOS Swift floating bar following each desktop window at 30 Hz. Prompts and secrets never touch diagnostic logs; API keys stay strictly inside **macOS Keychain**. |
 
 ---
@@ -163,7 +163,7 @@ Configure **Model Evaluation** (`Recommend Model`) and **Prompt Optimization** (
 
 | Provider | Default Evaluation / Optimization Picks | Live Model Discovery | Credential Storage |
 | :--- | :--- | :--- | :--- |
-| **Google Gemini** | `gemini-4-neon` (High) / `gemini-4-neon` (XHigh) *(CLI `agy acp`, Local Proxy, or API)* | Proxies + `agy models` | Optional Keychain (`gemini_api_key`) |
+| **Google Gemini** | `gemini-4-hydrogen` (Medium, 45s) / `gemini-4-neon` (XHigh) *(warm CLI `agy acp`, Local Proxy, or API)* | Proxies + `agy models` | Optional Keychain (`gemini_api_key`) |
 | **OpenAI** | `gpt-4.1-mini` / `gpt-4.1` *(also supports `o3`, `o4-mini`, `gpt-5` reasoning effort)* | `GET /v1/models` | macOS Keychain (`openai_api_key`) |
 | **Anthropic Claude** | `claude-haiku-4-5` / `claude-sonnet-4-6` *(`claude-opus-4-6`, Messages API)* | `GET /v1/models` | macOS Keychain (`anthropic_api_key`) |
 | **OpenRouter** | `google/gemini-2.5-flash` / `anthropic/claude-sonnet-4.5` | `GET /v1/models` | macOS Keychain (`openrouter_api_key`) |

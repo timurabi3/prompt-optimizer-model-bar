@@ -13,7 +13,7 @@ enum DesktopPromptBridge {
         case failed(String)
     }
 
-    /// Reads the complete unsent prompt, current model/effort, usage indicator, and optional conversation context.
+    /// Reads the complete unsent prompt, current model/effort, usage indicator, workspace context, attachments, and optional conversation context.
     /// Must run on `AX.queue`.
     static func readPromptSnapshot(
         host: TargetHostApp,
@@ -21,7 +21,9 @@ enum DesktopPromptBridge {
         pid: pid_t,
         models: [CodexModel],
         includeContext: Bool,
-        contextLimit: Int = 24_000
+        contextLimit: Int? = 24_000,
+        includeAttachments: Bool = true,
+        includeConversationImages: Bool = false
     ) -> PromptSnapshot? {
         AX.enableWebAccessibility(pid: pid)
         guard let window = targetWindow(pid: pid, matching: windowBounds) else { return nil }
@@ -46,12 +48,22 @@ enum DesktopPromptBridge {
             }
             guard let composer = located.composer else { return nil }
             let promptText = readFullComposerText(composer)
+            let effectiveLimit = contextLimit ?? PromptMediaHelpers.recommendedEvaluationContextLimit(forDraft: promptText)
             let buttonTitle = located.modelButton.map(AX.title) ?? ""
             let selection = CurrentModelMatcher.selection(forButtonTitle: buttonTitle, among: models)
             let displayName = models.first { $0.id == selection.modelID }?.displayName ?? selection.modelID
             let sessionTitle = AX.title(window).trimmingCharacters(in: .whitespacesAndNewlines)
-            let context = includeContext ? readCodexConversationContext(near: composer, maxChars: contextLimit) : nil
-            Log.info("prompt-snapshot host=codex chars=\(promptText.count) contextChars=\(context?.count ?? 0)")
+            let context = includeContext ? readCodexConversationContext(near: composer, maxChars: effectiveLimit) : nil
+            let workspace = AttachmentExtractor.extractWorkspaceContext(host: .codex, window: window)
+            let attachments = includeAttachments
+                ? AttachmentExtractor.extractAttachments(
+                    host: .codex,
+                    window: window,
+                    composer: composer,
+                    includeConversationImages: includeConversationImages
+                )
+                : []
+            logSnapshot(host: .codex, promptText: promptText, context: context, attachments: attachments)
             return PromptSnapshot(
                 host: .codex,
                 promptText: promptText,
@@ -60,7 +72,9 @@ enum DesktopPromptBridge {
                 currentEffort: selection.effort,
                 usageNotice: nil,
                 sessionTitle: sessionTitle.isEmpty ? nil : sessionTitle,
-                conversationContext: context
+                conversationContext: context,
+                workspaceContext: workspace,
+                attachments: attachments
             )
 
         case .claudeDesktop:
@@ -75,12 +89,22 @@ enum DesktopPromptBridge {
             }
             guard let composer = located.composer else { return nil }
             let promptText = readFullComposerText(composer)
+            let effectiveLimit = contextLimit ?? PromptMediaHelpers.recommendedEvaluationContextLimit(forDraft: promptText)
             let buttonTitle = located.modelButton.map(AX.title) ?? ""
             let selection = ClaudeModelParsing.selection(forButtonTitle: buttonTitle, among: models)
             let displayName = models.first { $0.id == selection.modelID }?.displayName ?? selection.modelID
             let usageText = located.usageButton.map(AX.title)
-            let context = includeContext ? ClaudeDesktopUI.readConversationContext(in: window, excluding: composer, maxChars: contextLimit) : nil
-            Log.info("prompt-snapshot host=claude chars=\(promptText.count) contextChars=\(context?.count ?? 0)")
+            let context = includeContext ? ClaudeDesktopUI.readConversationContext(in: window, excluding: composer, maxChars: effectiveLimit) : nil
+            let workspace = AttachmentExtractor.extractWorkspaceContext(host: .claudeDesktop, window: window)
+            let attachments = includeAttachments
+                ? AttachmentExtractor.extractAttachments(
+                    host: .claudeDesktop,
+                    window: window,
+                    composer: composer,
+                    includeConversationImages: includeConversationImages
+                )
+                : []
+            logSnapshot(host: .claudeDesktop, promptText: promptText, context: context, attachments: attachments)
             return PromptSnapshot(
                 host: .claudeDesktop,
                 promptText: promptText,
@@ -89,7 +113,9 @@ enum DesktopPromptBridge {
                 currentEffort: selection.effort,
                 usageNotice: (usageText?.isEmpty == false) ? usageText : nil,
                 sessionTitle: located.sessionTitle,
-                conversationContext: context
+                conversationContext: context,
+                workspaceContext: workspace,
+                attachments: attachments
             )
 
         case .antigravityIDE:
@@ -104,11 +130,21 @@ enum DesktopPromptBridge {
             }
             guard let composer = located.composer else { return nil }
             let promptText = readFullComposerText(composer)
+            let effectiveLimit = contextLimit ?? PromptMediaHelpers.recommendedEvaluationContextLimit(forDraft: promptText)
             let buttonLabel = located.modelButton.map(AntigravityIDEUI.modelButtonLabel) ?? ""
             let selection = AntigravityModelParsing.selection(forButtonDescription: buttonLabel, among: models)
             let displayName = models.first { $0.id == selection.modelID }?.displayName ?? selection.modelID
-            let context = includeContext ? AntigravityIDEUI.readConversationContext(near: composer, maxChars: contextLimit) : nil
-            Log.info("prompt-snapshot host=antigravity chars=\(promptText.count) contextChars=\(context?.count ?? 0)")
+            let context = includeContext ? AntigravityIDEUI.readConversationContext(near: composer, maxChars: effectiveLimit) : nil
+            let workspace = AttachmentExtractor.extractWorkspaceContext(host: .antigravityIDE, window: window)
+            let attachments = includeAttachments
+                ? AttachmentExtractor.extractAttachments(
+                    host: .antigravityIDE,
+                    window: window,
+                    composer: composer,
+                    includeConversationImages: includeConversationImages
+                )
+                : []
+            logSnapshot(host: .antigravityIDE, promptText: promptText, context: context, attachments: attachments)
             return PromptSnapshot(
                 host: .antigravityIDE,
                 promptText: promptText,
@@ -117,9 +153,23 @@ enum DesktopPromptBridge {
                 currentEffort: selection.effort,
                 usageNotice: nil,
                 sessionTitle: located.sessionTitle,
-                conversationContext: context
+                conversationContext: context,
+                workspaceContext: workspace,
+                attachments: attachments
             )
         }
+    }
+
+    private static func logSnapshot(
+        host: TargetHostApp,
+        promptText: String,
+        context: String?,
+        attachments: [PromptAttachment]
+    ) {
+        let imgCount = attachments.filter { $0.kind == .image }.count
+        let fileCount = attachments.filter { $0.kind == .file }.count
+        let imageBytes = attachments.reduce(0) { $0 + ($1.imageData?.count ?? 0) }
+        Log.info("prompt-snapshot host=\(host.shortLabel.lowercased()) chars=\(promptText.count) contextChars=\(context?.count ?? 0) images=\(imgCount) files=\(fileCount) imageBytes=\(imageBytes)")
     }
 
     /// Reads the real text inside an AXTextArea, normalizing Chromium/ProseMirror placeholder quirks.

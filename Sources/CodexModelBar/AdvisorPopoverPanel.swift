@@ -111,6 +111,7 @@ final class AdvisorPopoverCoordinator {
     private weak var restoreButton: NSButton?
     private weak var copyButton: NSButton?
     private weak var warningLabel: NSTextField?
+    private weak var optimizationMetaLabel: NSTextField?
     private weak var scrollView: NSScrollView?
     private weak var editorTextView: NSTextView?
 
@@ -119,6 +120,8 @@ final class AdvisorPopoverCoordinator {
     var primaryActionButtonTitleForTesting: String? {
         activeMode == .optimization ? replaceButton?.title : applyButton?.title
     }
+
+    var metaLabelTextForTesting: String? { optimizationMetaLabel?.stringValue }
 
     var currentThemeProfileForTesting: HostThemeProfile { currentTheme }
     var currentPanelAppearanceNameForTesting: NSAppearance.Name? { panel?.appearance?.name }
@@ -256,7 +259,16 @@ final class AdvisorPopoverCoordinator {
             }
             let metaText = subNotes.joined(separator: " · ")
 
-            let contextStatus = snapshot.conversationContext?.isEmpty == false ? "Chat context included" : "Draft only"
+            let imgCount = snapshot.attachments.filter { $0.kind == .image }.count
+            let hasChat = snapshot.conversationContext?.isEmpty == false
+            let contextStatus: String
+            if imgCount > 0 && hasChat {
+                contextStatus = "\(imgCount) image\(imgCount == 1 ? "" : "s") + chat context"
+            } else if imgCount > 0 {
+                contextStatus = "\(imgCount) image\(imgCount == 1 ? "" : "s")"
+            } else {
+                contextStatus = hasChat ? "Chat context included" : "Draft only"
+            }
             let footerMeta = makeLabel(
                 "\(contextStatus) · \(rec.evaluatedByModel) · \(String(format: "%.1fs", rec.latencySeconds))",
                 size: 10.5,
@@ -420,8 +432,22 @@ final class AdvisorPopoverCoordinator {
             let changesLabel = makeLabel(changesText, size: 11, color: .secondaryLabelColor, wraps: true)
             changesLabel.maximumNumberOfLines = 4
 
-            let deltaInfo = "Draft: \(result.originalPrompt.count) → \(result.optimizedPrompt.count) chars · \(result.optimizedByModel) · \(String(format: "%.1fs", result.latencySeconds))"
+            var metaBadges: [String] = []
+            let imgCount = snapshot.attachments.filter { $0.kind == .image }.count
+            let fileCount = snapshot.attachments.filter { $0.kind == .file }.count
+            if imgCount > 0 {
+                metaBadges.append("\(imgCount) image\(imgCount == 1 ? "" : "s")")
+            }
+            if fileCount > 0 {
+                metaBadges.append("\(fileCount) file\(fileCount == 1 ? "" : "s")")
+            }
+            if snapshot.conversationContext?.isEmpty == false {
+                metaBadges.append("Chat context")
+            }
+            let badgePrefix = metaBadges.isEmpty ? "" : "\(metaBadges.joined(separator: " · ")) · "
+            let deltaInfo = "\(badgePrefix)Draft: \(result.originalPrompt.count) → \(result.optimizedPrompt.count) chars · \(result.optimizedByModel) · \(String(format: "%.1fs", result.latencySeconds))"
             let metaLabel = makeLabel(deltaInfo, size: 10.5, color: .tertiaryLabelColor)
+            self.optimizationMetaLabel = metaLabel
 
             let applyTitle = applyDraftTitle(for: snapshot.host)
             let replaceBtn = makeButton(title: applyTitle, style: .primary) { [weak self] in
