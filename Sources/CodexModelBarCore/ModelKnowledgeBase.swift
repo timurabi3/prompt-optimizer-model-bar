@@ -86,11 +86,11 @@ public enum ModelKnowledgeBase {
     ]
 
     public static let antigravityModelOrder = [
-        "ag-gemini-3.8-flash",
-        "ag-gemini-4-argon",
+        "ag-gemini-4-hydrogen",
         "ag-gemini-4-carbon",
         "ag-gemini-4-neon",
         "ag-orchestrator-neon",
+        "ag-orchestrator-carbon",
         "ag-claude-sonnet-5-5",
         "ag-claude-opus-5-5",
     ]
@@ -484,31 +484,30 @@ public enum ModelKnowledgeBase {
             bestFor: "Legacy session recognition only (prefer Fable 5.2)"
         ),
 
-        // MARK: - Antigravity IDE Models (Gemini 3.8/4, Orchestrators, Hosted Claude, GPT-OSS)
+        // MARK: - Antigravity IDE Models (Gemini 4 Hydrogen/Carbon/Neon, Orchestrators, Hosted Claude, GPT-OSS)
         ModelProfile(
             id: "ag-gemini-3.8-flash",
             displayName: "Flash 3.8",
             aliases: ["ag-gemini-3.8-flash", "Gemini 3.8 Flash", "gemini-3.8-flash", "Flash 3.8"],
             hostApps: [.antigravityIDE],
             tier: .budget,
-            legacy: false,
+            legacy: true,
             supportedEfforts: ["low", "medium", "high"],
             defaultEffort: "medium",
             contextWindow: 1_000_000,
             relativeUsageCost: 0.15,
-            referencePricing: "0.15x baseline quota (ultra-low credit burn)",
+            referencePricing: "Legacy Antigravity Flash tier (retired upstream; superseded by Gemini 4 Hydrogen)",
             benchmarks: [
-                "Positioning": "Lowest-latency Antigravity workhorse for small edits and lookups",
+                "Positioning": "Legacy low-latency Antigravity workhorse (superseded by Hydrogen)",
                 "Context": "1M tokens",
             ],
             strengths: [
-                "Lowest quota impact in Antigravity IDE with sub-second response times",
-                "1M context window handles straightforward edits, docs, scripts, and Q&A cleanly",
+                "1M context window for straightforward edits, docs, scripts, and Q&A",
             ],
             weaknesses: [
-                "Trails Carbon and Neon on sprawling multi-file debugging or deep architecture",
+                "Retired upstream in favor of Gemini 4 Hydrogen",
             ],
-            bestFor: "Trivial edits, single-file tweaks, scripts, fast Q&A while preserving 5-hour quota"
+            bestFor: "Legacy session recognition only (prefer Gemini 4 Hydrogen)"
         ),
         ModelProfile(
             id: "ag-gemini-4-argon",
@@ -516,24 +515,23 @@ public enum ModelKnowledgeBase {
             aliases: ["ag-gemini-4-argon", "Gemini 4 Argon", "gemini-4-argon", "Argon"],
             hostApps: [.antigravityIDE],
             tier: .efficient,
-            legacy: false,
+            legacy: true,
             supportedEfforts: ["low", "medium", "high"],
             defaultEffort: "medium",
             contextWindow: 1_000_000,
             relativeUsageCost: 0.40,
-            referencePricing: "0.40x baseline quota (efficient 4-series speed tier)",
+            referencePricing: "Legacy efficient Gemini 4 tier (retired upstream; superseded by Gemini 4 Hydrogen)",
             benchmarks: [
-                "Positioning": "Efficient Gemini 4 coding model for localized tasks",
+                "Positioning": "Legacy efficient Gemini 4 coding model (superseded by Hydrogen)",
                 "Context": "1M tokens",
             ],
             strengths: [
-                "Significantly lower quota cost than Carbon or Neon",
                 "Fast reasoning on 1-3 file UI tweaks, bug fixes, and test updates",
             ],
             weaknesses: [
-                "Less suited for ambiguous cross-module architecture than Carbon or Neon",
+                "Retired upstream in favor of Gemini 4 Hydrogen",
             ],
-            bestFor: "Straightforward bug fixes, UI adjustments, bounded 1-3 file changes"
+            bestFor: "Legacy session recognition only (prefer Gemini 4 Hydrogen)"
         ),
         ModelProfile(
             id: "ag-gemini-4-carbon",
@@ -659,23 +657,31 @@ public enum ModelKnowledgeBase {
             bestFor: "Complex architectural changes, security audits, subtle cross-module bugs"
         ),
 
-        // Additional toggleable / selectable Antigravity IDE models (hidden from toolbar strip by default; toggle in menu)
+        // Active fast Gemini 4 + Orchestrator Carbon, plus toggleable hidden Antigravity IDE models
         ModelProfile(
             id: "ag-gemini-4-hydrogen",
             displayName: "Hydrogen",
             aliases: ["ag-gemini-4-hydrogen", "Gemini 4 Hydrogen", "gemini-4-hydrogen", "Hydrogen"],
             hostApps: [.antigravityIDE],
-            tier: .flagship,
-            legacy: true,
+            tier: .efficient,
+            legacy: false,
             supportedEfforts: ["low", "medium", "high", "xhigh"],
-            defaultEffort: "medium",
+            defaultEffort: "low",
             contextWindow: 1_000_000,
-            relativeUsageCost: 1.6,
-            referencePricing: "1.6x baseline quota",
-            benchmarks: [:],
-            strengths: ["High-reasoning Gemini 4 variant supporting Extra High effort"],
-            weaknesses: ["Hidden from compact bar by default (toggleable via right-click Models menu)"],
-            bestFor: "Complex reasoning tasks when Hydrogen is preferred over Carbon/Neon"
+            relativeUsageCost: 0.35,
+            referencePricing: "0.35x baseline quota (fast Gemini 4 tier, successor to Flash 3.8 & Argon)",
+            benchmarks: [
+                "Positioning": "Lowest-latency active Gemini 4 coding model in Antigravity IDE (supports Low–XHigh)",
+                "Context": "1M tokens",
+            ],
+            strengths: [
+                "Lowest quota impact among active Gemini 4 models with very fast turnaround",
+                "1M context window handles quick edits, scripts, docs, AND fast XHigh reasoning cleanly",
+            ],
+            weaknesses: [
+                "Trails Carbon and Neon on sprawling cross-module refactors or deep architectural ambiguity",
+            ],
+            bestFor: "Fast edits, single-file tweaks, scripts, quick debugging, and low-latency XHigh reasoning"
         ),
         ModelProfile(
             id: "ag-orchestrator-carbon",
@@ -683,7 +689,7 @@ public enum ModelKnowledgeBase {
             aliases: ["ag-orchestrator-carbon", "Orchestrator (Carbon)", "Orchestrator Carbon", "gemini-pro-orchestrator"],
             hostApps: [.antigravityIDE],
             tier: .workhorse,
-            legacy: true,
+            legacy: false,
             supportedEfforts: ["auto"],
             defaultEffort: "auto",
             contextWindow: 1_000_000,
@@ -740,7 +746,7 @@ public enum ModelKnowledgeBase {
         }
     }
 
-    public static let currentSchemaVersion = 3
+    public static let currentSchemaVersion = 4
 
     public static var defaultOverrideURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

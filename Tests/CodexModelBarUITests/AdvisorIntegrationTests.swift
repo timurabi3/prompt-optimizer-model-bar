@@ -196,7 +196,7 @@ final class AdvisorIntegrationTests: XCTestCase {
         bar.setCatalogModels(agModels)
         bar.setModels(agModels)
         let agButtonTitles = bar.subviews.compactMap { $0 as? ModelButton }.map(\.model.displayName)
-        XCTAssertEqual(agButtonTitles, ["Flash 3.8", "Argon", "Carbon", "Neon", "Orchestrator", "Sonnet 5.5", "Opus 5.5"])
+        XCTAssertEqual(agButtonTitles, ["Hydrogen", "Carbon", "Neon", "Orchestrator", "Orchestrator Carbon", "Sonnet 5.5", "Opus 5.5"])
 
         let agDark = HostThemeProfile(host: .antigravityIDE, mode: .dark, surfaceHex: "#1F1F1F", source: "test")
         bar.applyTheme(agDark)
@@ -220,6 +220,7 @@ final class AdvisorIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(GeminiClient.mapToGoogleAPIModelID("gemini-4-neon-xhigh"), "gemini-2.5-pro")
         XCTAssertEqual(GeminiClient.mapToGoogleAPIModelID("gemini-3.8-flash-medium"), "gemini-2.5-flash")
+        XCTAssertEqual(GeminiClient.mapToGoogleAPIModelID("gemini-4-hydrogen-xhigh"), "gemini-2.5-flash")
 
         let openAIResponse = Data(#"{"choices":[{"message":{"content":"{\"ok\":true}"}}]}"#.utf8)
         XCTAssertEqual(try GeminiClient.parseOpenAIChatCompletion(data: openAIResponse), "{\"ok\":true}")
@@ -404,5 +405,83 @@ final class AdvisorIntegrationTests: XCTestCase {
         coordinator.close()
         XCTAssertFalse(coordinator.isVisible)
         XCTAssertNil(coordinator.activeMode)
+    }
+
+    func testBestMatchingModelIDHandlesRetiredFlashAndEffortFallback() {
+        let liveAgyModels = [
+            "gemini-4-neon-high",
+            "gemini-4-neon-xhigh",
+            "gemini-4-neon-medium",
+            "gemini-4-neon-low",
+            "gemini-4-carbon-medium",
+            "gemini-4-carbon-high",
+            "gemini-4-carbon-low",
+            "gemini-4-hydrogen-high",
+            "gemini-4-hydrogen-xhigh",
+            "gemini-4-hydrogen-medium",
+            "gemini-4-hydrogen-low",
+            "gemini-pro-orchestrator-neon",
+            "gemini-pro-orchestrator",
+            "gemini-pro-orchestrator-argon",
+            "claude-opus-5-5-low",
+            "claude-opus-5-5-medium",
+            "claude-opus-5-5-high",
+            "claude-sonnet-5-5-low",
+            "claude-sonnet-5-5-medium",
+            "claude-sonnet-5-5-high",
+        ]
+
+        XCTAssertEqual(
+            GeminiClient.bestMatchingModelID(requested: "gemini-3.8-flash-high", available: liveAgyModels),
+            "gemini-4-hydrogen-high"
+        )
+        XCTAssertEqual(
+            GeminiClient.bestMatchingModelID(requested: "gemini-3.8-flash-xhigh", available: liveAgyModels, preferredReasoning: .xhigh),
+            "gemini-4-hydrogen-xhigh"
+        )
+        XCTAssertEqual(
+            GeminiClient.bestMatchingModelID(requested: "gemini-4-argon-low", available: liveAgyModels),
+            "gemini-4-hydrogen-low"
+        )
+        XCTAssertEqual(
+            GeminiClient.bestMatchingModelID(requested: "gemini-4-carbon-xhigh", available: liveAgyModels, preferredReasoning: .xhigh),
+            "gemini-4-carbon-high"
+        )
+        XCTAssertEqual(
+            GeminiClient.bestMatchingModelID(requested: "gemini-4-hydrogen", available: liveAgyModels, preferredReasoning: .xhigh),
+            "gemini-4-hydrogen-xhigh"
+        )
+
+        // Future-proof fallback: if Gemini 4 Hydrogen is later retired in favor of a new generation, pick a valid Gemini model instead of nil.
+        let futureModels = ["gemini-5-helium-low", "gemini-5-helium-high", "claude-sonnet-6-0-high"]
+        XCTAssertEqual(
+            GeminiClient.bestMatchingModelID(requested: "gemini-4-hydrogen-xhigh", available: futureModels, preferredReasoning: .xhigh),
+            "gemini-5-helium-high"
+        )
+    }
+
+    func testFilterRetiredAntigravityModelsStripsDeadFlashAndArgonFromProxies() {
+        let raw = [
+            "gemini-3.8-flash",
+            "gemini-3.8-flash-high",
+            "gemini-4-argon-medium",
+            "gemini-4-hydrogen-xhigh",
+            "gemini-4-hydrogen-xhigh:strict",
+            "gemini-4-neon-high",
+            "gemini-2.5-flash",
+        ]
+        XCTAssertEqual(
+            GeminiClient.filterDiscoveredGeminiModels(raw),
+            ["gemini-4-hydrogen-xhigh", "gemini-4-neon-high", "gemini-2.5-flash"]
+        )
+        XCTAssertFalse(GeminiClient.proxySupportsModel("gemini-3.8-flash-high", offered: raw))
+        XCTAssertTrue(GeminiClient.proxySupportsModel("gemini-4-hydrogen-xhigh", offered: raw))
+    }
+
+    func testGeminiClientMapToGoogleAPIModelIDMapsHydrogenToFlash() {
+        XCTAssertEqual(GeminiClient.mapToGoogleAPIModelID("gemini-4-hydrogen-xhigh"), "gemini-2.5-flash")
+        XCTAssertEqual(GeminiClient.mapToGoogleAPIModelID("gemini-4-hydrogen-low"), "gemini-2.5-flash")
+        XCTAssertEqual(GeminiClient.mapToGoogleAPIModelID("gemini-4-argon-medium"), "gemini-2.5-flash")
+        XCTAssertEqual(GeminiClient.mapToGoogleAPIModelID("gemini-4-carbon-high"), "gemini-2.5-pro")
     }
 }

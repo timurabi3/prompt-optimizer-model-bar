@@ -1,5 +1,61 @@
 import Foundation
 
+/// Canonical aliases and migration helpers for Gemini / Antigravity model identifiers.
+public enum GeminiModelAliases {
+    private static let effortSuffixes: [(suffix: String, level: GeminiReasoningLevel)] = [
+        ("-xhigh", .xhigh),
+        ("-medium", .medium),
+        ("-high", .high),
+        ("-low", .low),
+    ]
+
+    private static let retiredAntigravityBaseModels: Set<String> = [
+        "gemini-3.8-flash",
+        "gemini-3.7-flash",
+        "gemini-3.6-flash",
+        "gemini-flash",
+        "gemini-4-argon",
+    ]
+
+    public static func splitGeminiEffortSuffix(_ modelID: String) -> (base: String, effort: GeminiReasoningLevel?) {
+        let cleaned = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = cleaned.lowercased()
+        for entry in effortSuffixes where lower.hasSuffix(entry.suffix) {
+            let base = String(cleaned.dropLast(entry.suffix.count))
+            return (base, entry.level)
+        }
+        return (cleaned, nil)
+    }
+
+    public static func isRetiredAntigravityModel(_ modelID: String) -> Bool {
+        let (base, _) = splitGeminiEffortSuffix(modelID)
+        return retiredAntigravityBaseModels.contains(base.lowercased())
+    }
+
+    public static func canonicalBaseModel(_ baseModel: String) -> String {
+        let cleaned = baseModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return "" }
+        let (base, _) = splitGeminiEffortSuffix(cleaned)
+        if retiredAntigravityBaseModels.contains(base.lowercased()) {
+            return "gemini-4-hydrogen"
+        }
+        return base
+    }
+
+    public static func migrateConfiguration(_ config: GeminiTaskConfiguration) -> (config: GeminiTaskConfiguration, didMigrate: Bool) {
+        guard config.provider == .gemini, isRetiredAntigravityModel(config.model) else {
+            return (config, false)
+        }
+        var updated = config
+        let (_, explicitEffort) = splitGeminiEffortSuffix(config.model)
+        updated.model = "gemini-4-hydrogen"
+        if let explicitEffort {
+            updated.reasoningLevel = explicitEffort
+        }
+        return (updated, true)
+    }
+}
+
 /// Reasoning depth level passed to Gemini during evaluation or prompt optimization.
 public enum GeminiReasoningLevel: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
     case low
@@ -17,28 +73,36 @@ public enum GeminiReasoningLevel: String, Codable, CaseIterable, Equatable, Hash
     }
 
     /// Maps a base Gemini family ID plus desired reasoning level to an Antigravity/proxy model ID.
-    /// Models whose ceiling is `high` (such as `gemini-3.8-flash`) clamp `.xhigh` cleanly to `-high`.
+    /// Retired fast Antigravity models (`gemini-3.8-flash`, `gemini-4-argon`, `gemini-flash`) remap cleanly to `gemini-4-hydrogen`.
+    /// Models whose ceiling is `high` (such as `gemini-4-carbon`) clamp `.xhigh` cleanly to `-high`.
     public func resolvedModelID(baseModel: String) -> String {
         let cleaned = baseModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return "gemini-3.8-flash-medium" }
+        guard !cleaned.isEmpty else { return "gemini-4-hydrogen-medium" }
         let lower = cleaned.lowercased()
 
-        // If the user explicitly picked an already-suffixed or non-Gemini model ID, respect it verbatim.
-        for suffix in ["-low", "-medium", "-high", "-xhigh"] where lower.hasSuffix(suffix) {
-            return cleaned
-        }
         if lower.hasPrefix("gemini-pro-orchestrator") {
             return cleaned
         }
 
-        let effectiveLevel: GeminiReasoningLevel = (lower.contains("3.8-flash") || lower.contains("carbon") || lower.contains("argon")) && self == .xhigh
+        let (strippedBase, explicitEffort) = GeminiModelAliases.splitGeminiEffortSuffix(cleaned)
+        if GeminiModelAliases.isRetiredAntigravityModel(cleaned) {
+            let level = explicitEffort ?? self
+            return "gemini-4-hydrogen-\(level.rawValue)"
+        }
+
+        // If the user explicitly picked an already-suffixed or non-Gemini model ID, respect it (clamping Carbon xhigh -> high).
+        if let explicitEffort {
+            if strippedBase.lowercased().contains("carbon") && explicitEffort == .xhigh {
+                return "\(strippedBase)-high"
+            }
+            return cleaned
+        }
+
+        let effectiveLevel: GeminiReasoningLevel = lower.contains("carbon") && self == .xhigh
             ? .high
             : self
 
-        if lower == "gemini-flash" {
-            return "gemini-3.8-flash-\(effectiveLevel.rawValue)"
-        }
-        if lower.hasPrefix("gemini-4-") || lower.hasPrefix("gemini-3.8-flash") {
+        if lower.hasPrefix("gemini-4-") {
             return "\(cleaned)-\(effectiveLevel.rawValue)"
         }
         return cleaned
@@ -140,11 +204,12 @@ public enum AdvisorProvider: String, Codable, CaseIterable, Equatable, Hashable,
         switch self {
         case .gemini:
             return [
-                "gemini-3.8-flash",
-                "gemini-4-argon",
+                "gemini-4-hydrogen",
                 "gemini-4-carbon",
                 "gemini-4-neon",
-                "gemini-4-hydrogen",
+                "gemini-pro-orchestrator-neon",
+                "gemini-pro-orchestrator",
+                "gemini-pro-orchestrator-argon",
                 "gemini-2.5-flash",
                 "gemini-2.5-pro",
             ]
@@ -324,8 +389,7 @@ public struct GeminiTaskConfiguration: Codable, Equatable, Hashable, Sendable {
         ("gemini-4-neon", "Gemini 4 Neon (Flagship Quality)"),
         ("gemini-4-hydrogen", "Gemini 4 Hydrogen (Fast Reasoning)"),
         ("gemini-4-carbon", "Gemini 4 Carbon (Balanced)"),
-        ("gemini-4-argon", "Gemini 4 Argon (Lightweight)"),
-        ("gemini-3.8-flash", "Gemini 3.8 Flash (Ultra-Low Latency)"),
+        ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
         ("gemini-2.5-pro", "Gemini 2.5 Pro (API)"),
         ("gemini-2.5-flash", "Gemini 2.5 Flash (API)"),
     ]

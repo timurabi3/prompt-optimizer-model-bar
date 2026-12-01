@@ -91,7 +91,12 @@ final class AdvisorLiveE2ETests: XCTestCase {
         do not add external dependencies and dont break existing AX tests.
         """
         let snapshot = PromptSnapshot(host: .claudeDesktop, promptText: original)
-        let opt = try awaitOptimize(service: service, snapshot: snapshot, timeout: 90)
+        let opt = try awaitOptimize(
+            service: service,
+            snapshot: snapshot,
+            configuration: .defaultOptimization,
+            timeout: 90
+        )
 
         print(String(
             format: "[E2E-OPT] by=%@ latency=%.2fs origChars=%d optChars=%d changes=%@",
@@ -109,6 +114,72 @@ final class AdvisorLiveE2ETests: XCTestCase {
         XCTAssertTrue(opt.optimizedPrompt.contains("https://api.example.invalid/v2/webhooks"))
         XCTAssertTrue(opt.optimizedPrompt.localizedCaseInsensitiveContains("dependencies"))
         XCTAssertNotEqual(opt.optimizedPrompt, original)
+    }
+
+    func testLiveMigratedFlashXHighRecommendAndOptimize() throws {
+        try requireLiveE2E()
+
+        let legacyConfig = GeminiTaskConfiguration(
+            provider: .gemini,
+            transport: .auto,
+            model: "gemini-3.8-flash",
+            reasoningLevel: .xhigh,
+            endpointURL: "http://127.0.0.1:8099/v1",
+            timeoutSeconds: 90
+        )
+        let migrated = GeminiModelAliases.migrateConfiguration(legacyConfig)
+        XCTAssertTrue(migrated.didMigrate)
+        XCTAssertEqual(migrated.config.resolvedModelID, "gemini-4-hydrogen-xhigh")
+
+        let service = AdvisorService()
+
+        let codexModels = ModelKnowledgeBase.builtInProfiles
+            .filter { $0.hostApps.contains(.codex) && !$0.legacy }
+            .map { $0.asCodexModel() }
+        let codexSnapshot = PromptSnapshot(
+            host: .codex,
+            promptText: "Rename helper variable tmpVal to parsedHeader in helper.swift without changing behavior."
+        )
+        let codexRec = try awaitRecommend(
+            service: service,
+            snapshot: codexSnapshot,
+            liveModels: codexModels,
+            configuration: legacyConfig,
+            timeout: 90
+        )
+        print("[E2E-FLASH-MIGRATED-CODEX-REC] by=\(codexRec.evaluatedByModel) rec=\(codexRec.recommendedModelID) effort=\(codexRec.reasoningEffort) latency=\(String(format: "%.2f", codexRec.latencySeconds))s")
+        XCTAssertTrue(codexRec.evaluatedByModel.contains("gemini-4-hydrogen-xhigh"), "Expected gemini-4-hydrogen-xhigh, got \(codexRec.evaluatedByModel)")
+
+        let agModels = ModelKnowledgeBase.antigravityCatalogModels(overrideURL: nil)
+        let agSnapshot = PromptSnapshot(
+            host: .antigravityIDE,
+            promptText: "Design a multi-service distributed locking protocol with fencing tokens and failover tests.",
+            currentModelID: "ag-gemini-4-hydrogen",
+            currentEffort: "low"
+        )
+        let agRec = try awaitRecommend(
+            service: service,
+            snapshot: agSnapshot,
+            liveModels: agModels,
+            configuration: migrated.config,
+            timeout: 90
+        )
+        print("[E2E-FLASH-MIGRATED-AG-REC] by=\(agRec.evaluatedByModel) rec=\(agRec.recommendedModelID) effort=\(agRec.reasoningEffort) latency=\(String(format: "%.2f", agRec.latencySeconds))s")
+        XCTAssertTrue(agRec.evaluatedByModel.contains("gemini-4-hydrogen-xhigh"), "Expected gemini-4-hydrogen-xhigh, got \(agRec.evaluatedByModel)")
+        XCTAssertTrue(agModels.contains { $0.id == agRec.recommendedModelID })
+
+        let optDraft = "fix retry loop in https://api.example.invalid/v1/jobs inside jobRunner.swift without adding packages"
+        let optSnapshot = PromptSnapshot(host: .antigravityIDE, promptText: optDraft)
+        let opt = try awaitOptimize(
+            service: service,
+            snapshot: optSnapshot,
+            configuration: legacyConfig,
+            timeout: 90
+        )
+        print("[E2E-FLASH-MIGRATED-OPT] by=\(opt.optimizedByModel) latency=\(String(format: "%.2f", opt.latencySeconds))s chars=\(opt.optimizedPrompt.count)")
+        XCTAssertTrue(opt.optimizedByModel.contains("gemini-4-hydrogen-xhigh"), "Expected gemini-4-hydrogen-xhigh, got \(opt.optimizedByModel)")
+        XCTAssertTrue(opt.optimizedPrompt.contains("https://api.example.invalid/v1/jobs"))
+        XCTAssertTrue(opt.optimizedPrompt.contains("jobRunner.swift"))
     }
 
     func testLiveCodexDesktopRoundTrip() throws {
@@ -353,11 +424,12 @@ final class AdvisorLiveE2ETests: XCTestCase {
         service: AdvisorService,
         snapshot: PromptSnapshot,
         liveModels: [CodexModel],
+        configuration: GeminiTaskConfiguration = AdvisorPreferences.evaluationConfig,
         timeout: TimeInterval
     ) throws -> ModelRecommendation {
         let exp = expectation(description: "recommend")
         var output: Result<ModelRecommendation, Error>?
-        service.recommendModel(for: snapshot, liveModels: liveModels) { result in
+        service.recommendModel(for: snapshot, liveModels: liveModels, configuration: configuration) { result in
             output = result
             exp.fulfill()
         }
@@ -368,11 +440,12 @@ final class AdvisorLiveE2ETests: XCTestCase {
     private func awaitOptimize(
         service: AdvisorService,
         snapshot: PromptSnapshot,
+        configuration: GeminiTaskConfiguration = AdvisorPreferences.optimizationConfig,
         timeout: TimeInterval
     ) throws -> PromptOptimizationResult {
         let exp = expectation(description: "optimize")
         var output: Result<PromptOptimizationResult, Error>?
-        service.optimizePrompt(for: snapshot) { result in
+        service.optimizePrompt(for: snapshot, configuration: configuration) { result in
             output = result
             exp.fulfill()
         }

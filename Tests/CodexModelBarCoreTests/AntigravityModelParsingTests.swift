@@ -7,25 +7,25 @@ final class AntigravityModelParsingTests: XCTestCase {
         XCTAssertEqual(
             visible.map(\.id),
             [
-                "ag-gemini-3.8-flash",
-                "ag-gemini-4-argon",
+                "ag-gemini-4-hydrogen",
                 "ag-gemini-4-carbon",
                 "ag-gemini-4-neon",
                 "ag-orchestrator-neon",
+                "ag-orchestrator-carbon",
                 "ag-claude-sonnet-5-5",
                 "ag-claude-opus-5-5",
             ]
         )
         XCTAssertEqual(
             visible.map(\.displayName),
-            ["Flash 3.8", "Argon", "Carbon", "Neon", "Orchestrator", "Sonnet 5.5", "Opus 5.5"]
+            ["Hydrogen", "Carbon", "Neon", "Orchestrator", "Orchestrator Carbon", "Sonnet 5.5", "Opus 5.5"]
         )
 
         let all = ModelKnowledgeBase.antigravityCatalogModels(overrideURL: nil, includeHidden: true)
         let hiddenIDs = Set(all.map(\.id)).subtracting(visible.map(\.id))
         XCTAssertEqual(
             hiddenIDs,
-            ["ag-gemini-4-hydrogen", "ag-orchestrator-carbon", "ag-orchestrator-argon", "ag-gpt-oss-120b"]
+            ["ag-orchestrator-argon", "ag-gpt-oss-120b", "ag-gemini-3.8-flash", "ag-gemini-4-argon"]
         )
     }
 
@@ -73,6 +73,20 @@ final class AntigravityModelParsingTests: XCTestCase {
                 among: models
             ),
             CurrentSelection(modelID: "ag-gemini-3.8-flash", effort: "low")
+        )
+        XCTAssertEqual(
+            AntigravityModelParsing.selection(
+                forButtonDescription: "Select model, current: Gemini 4 Hydrogen Extra High",
+                among: models
+            ),
+            CurrentSelection(modelID: "ag-gemini-4-hydrogen", effort: "xhigh")
+        )
+        XCTAssertEqual(
+            AntigravityModelParsing.selection(
+                forButtonDescription: "Select model, current: Orchestrator (Carbon)",
+                among: models
+            ),
+            CurrentSelection(modelID: "ag-orchestrator-carbon", effort: "auto")
         )
     }
 
