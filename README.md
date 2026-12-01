@@ -152,14 +152,14 @@ Auto-wraps cleanly into a compact frosted pill beside narrow sidebars (`Antigrav
 | Host App | Default Visible Strip | Effort & Speed Switching | Adaptive Theme Source |
 | :--- | :--- | :--- | :--- |
 | **Claude Desktop (`Code` tab)** | `Haiku 5.5` · `Sonnet 5.5` · `Opus 5.5` · `Fable 5.2` | Effort (`Low`..`Ultracode`) via native `Model:` popup | `~/Library/Application Support/Claude/config.json` + macOS appearance |
-| **Antigravity IDE** | `Flash 3.8` · `Argon` · `Carbon` · `Neon` · `Orchestrator` · `Sonnet 5.5` · `Opus 5.5` *(plus `Hydrogen`, `Orchestrator Carbon/Argon`, `GPT-OSS 120B` toggleable via menu)* | Popup menu + hover effort submenu (`Low`, `Medium`, `High`, `Extra High`, `Auto`) | `Antigravity IDE/User/globalStorage/state.vscdb` (`colorThemeData`) + `settings.json` |
+| **Antigravity IDE** | `Hydrogen` · `Carbon` · `Neon` · `Orchestrator` · `Orchestrator Carbon` · `Sonnet 5.5` · `Opus 5.5` *(plus `Orchestrator Argon`, `GPT-OSS 120B` toggleable via menu)* | Popup menu + hover effort submenu (`Low`, `Medium`, `High`, `Extra High`, `Auto`) | `Antigravity IDE/User/globalStorage/state.vscdb` (`colorThemeData`) + `settings.json` |
 | **OpenAI Codex Desktop** | Live workspace GPT models (`GPT-6-Luna`, `GPT-6.1 Terra`, `GPT-6.2-Sol`, `GPT-6.2-Astra`, …) | Reasoning slider (`keybindings.json`) + `Standard / Fast / Ultrafast` cycle | `~/.codex/config.toml` + macOS appearance |
 
 ---
 
 ## Multi-Provider Support (Recommend Model vs. Optimize Prompt)
 
-Configure **Model Evaluation** (`Recommend Model`) and **Prompt Optimization** (`Optimize Prompt`) independently in **Advisor & Provider Settings…** — for example, run fast cheap triage with **Gemini 3.8 Flash** or local **Ollama**, while rewriting complex prompts on **Anthropic Claude**, **OpenAI**, **DeepSeek**, or **Gemini 4 Neon**.
+Configure **Model Evaluation** (`Recommend Model`) and **Prompt Optimization** (`Optimize Prompt`) independently in **Advisor & Provider Settings…** — for example, run fast cheap triage with **Gemini 4 Hydrogen** or local **Ollama**, while rewriting complex prompts on **Anthropic Claude**, **OpenAI**, **DeepSeek**, or **Gemini 4 Neon**.
 
 | Provider | Default Evaluation / Optimization Picks | Live Model Discovery | Credential Storage |
 | :--- | :--- | :--- | :--- |

@@ -86,6 +86,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         Log.info("startup version=\(AppInfo.version) build=\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") ?? "dev") pid=\(ProcessInfo.processInfo.processIdentifier)")
         Log.resourcesIfNeeded()
         ModelKnowledgeBase.ensureDefaultDatabaseFile()
+        AdvisorPreferences.migrateIfNeeded()
         configureAdvisorPopover()
         AppSetup.start { [weak self] in self?.refreshModels(forceAppServer: true) }
         updater = AppUpdater(mayInstall: { [weak self] in

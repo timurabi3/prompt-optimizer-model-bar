@@ -14,7 +14,14 @@ enum AdvisorPreferences {
                   let decoded = try? JSONDecoder().decode(GeminiTaskConfiguration.self, from: data) else {
                 return .defaultEvaluation
             }
-            return decoded
+            let migrated = GeminiModelAliases.migrateConfiguration(decoded)
+            if migrated.didMigrate {
+                if let encoded = try? JSONEncoder().encode(migrated.config) {
+                    UserDefaults.standard.set(encoded, forKey: evaluationKey)
+                }
+                Log.info("advisor-prefs migrated retired gemini model to \(migrated.config.model) (\(migrated.config.reasoningLevel.rawValue))")
+            }
+            return migrated.config
         }
         set {
             if let data = try? JSONEncoder().encode(newValue) {
@@ -29,13 +36,25 @@ enum AdvisorPreferences {
                   let decoded = try? JSONDecoder().decode(GeminiTaskConfiguration.self, from: data) else {
                 return .defaultOptimization
             }
-            return decoded
+            let migrated = GeminiModelAliases.migrateConfiguration(decoded)
+            if migrated.didMigrate {
+                if let encoded = try? JSONEncoder().encode(migrated.config) {
+                    UserDefaults.standard.set(encoded, forKey: optimizationKey)
+                }
+                Log.info("advisor-prefs migrated retired gemini model to \(migrated.config.model) (\(migrated.config.reasoningLevel.rawValue))")
+            }
+            return migrated.config
         }
         set {
             if let data = try? JSONEncoder().encode(newValue) {
                 UserDefaults.standard.set(data, forKey: optimizationKey)
             }
         }
+    }
+
+    static func migrateIfNeeded() {
+        _ = evaluationConfig
+        _ = optimizationConfig
     }
 
     static var includeConversationContext: Bool {

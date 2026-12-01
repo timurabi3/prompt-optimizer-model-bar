@@ -189,9 +189,58 @@ final class AdvisorCoreTests: XCTestCase {
     func testGeminiTaskConfigurationResolvesModelAndReasoningLevels() {
         XCTAssertEqual(GeminiTaskConfiguration.defaultEvaluation.resolvedModelID, "gemini-4-neon-high")
         XCTAssertEqual(GeminiTaskConfiguration.defaultOptimization.resolvedModelID, "gemini-4-neon-xhigh")
-        // 3.8 Flash tops out at high when xhigh is requested.
-        XCTAssertEqual(GeminiReasoningLevel.xhigh.resolvedModelID(baseModel: "gemini-3.8-flash"), "gemini-3.8-flash-high")
+        // Retired 3.8 Flash / Argon / gemini-flash remap cleanly to Gemini 4 Hydrogen, preserving XHigh.
+        XCTAssertEqual(GeminiReasoningLevel.xhigh.resolvedModelID(baseModel: "gemini-3.8-flash"), "gemini-4-hydrogen-xhigh")
+        XCTAssertEqual(GeminiReasoningLevel.medium.resolvedModelID(baseModel: "gemini-3.8-flash"), "gemini-4-hydrogen-medium")
         XCTAssertEqual(GeminiReasoningLevel.low.resolvedModelID(baseModel: "gemini-4-neon"), "gemini-4-neon-low")
+        XCTAssertEqual(GeminiReasoningLevel.xhigh.resolvedModelID(baseModel: "gemini-4-hydrogen"), "gemini-4-hydrogen-xhigh")
+        XCTAssertEqual(GeminiReasoningLevel.xhigh.resolvedModelID(baseModel: "gemini-4-carbon"), "gemini-4-carbon-high")
+        XCTAssertEqual(GeminiReasoningLevel.xhigh.resolvedModelID(baseModel: "gemini-2.5-flash"), "gemini-2.5-flash")
+        XCTAssertEqual(GeminiReasoningLevel.high.resolvedModelID(baseModel: "gemini-2.5-pro"), "gemini-2.5-pro")
+    }
+
+    func testRetiredGeminiAliasesRemapToGemini4HydrogenPreservingEffort() {
+        XCTAssertEqual(GeminiReasoningLevel.xhigh.resolvedModelID(baseModel: "gemini-3.8-flash-high"), "gemini-4-hydrogen-high")
+        XCTAssertEqual(GeminiReasoningLevel.xhigh.resolvedModelID(baseModel: "gemini-3.8-flash-low"), "gemini-4-hydrogen-low")
+        XCTAssertEqual(GeminiReasoningLevel.high.resolvedModelID(baseModel: "gemini-4-argon"), "gemini-4-hydrogen-high")
+        XCTAssertEqual(GeminiReasoningLevel.low.resolvedModelID(baseModel: "gemini-flash"), "gemini-4-hydrogen-low")
+        XCTAssertEqual(GeminiModelAliases.canonicalBaseModel("gemini-3.8-flash-high"), "gemini-4-hydrogen")
+        XCTAssertTrue(GeminiModelAliases.isRetiredAntigravityModel("gemini-3.8-flash-high"))
+        XCTAssertTrue(GeminiModelAliases.isRetiredAntigravityModel("gemini-4-argon"))
+        XCTAssertFalse(GeminiModelAliases.isRetiredAntigravityModel("gemini-pro-orchestrator-argon"))
+        XCTAssertFalse(GeminiModelAliases.isRetiredAntigravityModel("gemini-2.5-flash"))
+
+        let legacyConfig = GeminiTaskConfiguration(
+            provider: .gemini,
+            transport: .auto,
+            model: "gemini-3.8-flash",
+            reasoningLevel: .xhigh,
+            endpointURL: "http://127.0.0.1:8099/v1",
+            timeoutSeconds: 90
+        )
+        let migrated = GeminiModelAliases.migrateConfiguration(legacyConfig)
+        XCTAssertTrue(migrated.didMigrate)
+        XCTAssertEqual(migrated.config.model, "gemini-4-hydrogen")
+        XCTAssertEqual(migrated.config.reasoningLevel, .xhigh)
+        XCTAssertEqual(migrated.config.resolvedModelID, "gemini-4-hydrogen-xhigh")
+
+        let suffixedConfig = GeminiTaskConfiguration(
+            provider: .gemini,
+            transport: .auto,
+            model: "gemini-3.8-flash-low",
+            reasoningLevel: .xhigh,
+            endpointURL: "http://127.0.0.1:8099/v1",
+            timeoutSeconds: 90
+        )
+        let migratedSuffixed = GeminiModelAliases.migrateConfiguration(suffixedConfig)
+        XCTAssertTrue(migratedSuffixed.didMigrate)
+        XCTAssertEqual(migratedSuffixed.config.model, "gemini-4-hydrogen")
+        XCTAssertEqual(migratedSuffixed.config.reasoningLevel, .low)
+
+        let currentConfig = GeminiTaskConfiguration.defaultEvaluation
+        let notMigrated = GeminiModelAliases.migrateConfiguration(currentConfig)
+        XCTAssertFalse(notMigrated.didMigrate)
+        XCTAssertEqual(notMigrated.config, currentConfig)
     }
 
     func testClaudeCatalogContainsOnlyAnthropicModelsAndMigratesLegacyV1Database() throws {
@@ -255,13 +304,19 @@ final class AdvisorCoreTests: XCTestCase {
         XCTAssertFalse(AdvisorProvider.ollama.requiresAPIKey)
         XCTAssertTrue(AdvisorProvider.anthropic.requiresAPIKey)
 
-        // Legacy UserDefaults JSON without `"provider"` key decodes seamlessly to `.gemini`.
+        // Legacy UserDefaults JSON without `"provider"` key decodes seamlessly to `.gemini` and remaps retired Flash 3.8.
         let legacyJSON = Data(#"""
         {"transport":"auto","model":"gemini-3.8-flash","reasoningLevel":"medium","endpointURL":"http://127.0.0.1:8099/v1","timeoutSeconds":45}
         """#.utf8)
         let decodedLegacy = try JSONDecoder().decode(GeminiTaskConfiguration.self, from: legacyJSON)
         XCTAssertEqual(decodedLegacy.provider, .gemini)
-        XCTAssertEqual(decodedLegacy.resolvedModelID, "gemini-3.8-flash-medium")
+        XCTAssertEqual(decodedLegacy.resolvedModelID, "gemini-4-hydrogen-medium")
+
+        XCTAssertTrue(AdvisorProvider.gemini.curatedModels.contains("gemini-4-hydrogen"))
+        XCTAssertTrue(AdvisorProvider.gemini.curatedModels.contains("gemini-4-carbon"))
+        XCTAssertTrue(AdvisorProvider.gemini.curatedModels.contains("gemini-4-neon"))
+        XCTAssertFalse(AdvisorProvider.gemini.curatedModels.contains("gemini-3.8-flash"))
+        XCTAssertFalse(AdvisorProvider.gemini.curatedModels.contains("gemini-4-argon"))
 
         // Non-Gemini providers never append Gemini reasoning suffixes (`-high`, `-xhigh`) to model IDs.
         let openAIConfig = GeminiTaskConfiguration(

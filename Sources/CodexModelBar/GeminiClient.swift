@@ -162,13 +162,13 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
                 let models = self.probeProxyModelsSync(baseURL: ep, forceRefresh: true)
                 if !models.isEmpty {
                     reachable.append((ep, models))
-                    for m in models where m.lowercased().contains("gemini") {
+                    for m in Self.filterDiscoveredGeminiModels(models) where m.lowercased().contains("gemini") {
                         modelsSet.insert(m)
                     }
                 }
             }
             if let agyPath {
-                for m in self.listAgyModelsSync(agyPath: agyPath) where m.lowercased().contains("gemini") {
+                for m in Self.filterDiscoveredGeminiModels(self.listAgyModelsSync(agyPath: agyPath)) where m.lowercased().contains("gemini") {
                     modelsSet.insert(m)
                 }
             }
@@ -203,14 +203,16 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
             switch provider {
             case .gemini:
                 for ep in Self.uniqueNormalizedEndpoints([effective] + Self.defaultLocalProxyEndpoints) {
-                    discovered.append(contentsOf: self.probeProxyModelsSync(baseURL: ep, forceRefresh: true).filter {
+                    let proxyModels = self.probeProxyModelsSync(baseURL: ep, forceRefresh: true).filter {
                         $0.lowercased().contains("gemini")
-                    })
+                    }
+                    discovered.append(contentsOf: Self.filterDiscoveredGeminiModels(proxyModels))
                 }
                 if let agyPath = self.agyPathProvider() {
-                    discovered.append(contentsOf: self.listAgyModelsSync(agyPath: agyPath).filter {
+                    let agyModels = self.listAgyModelsSync(agyPath: agyPath).filter {
                         $0.lowercased().contains("gemini")
-                    })
+                    }
+                    discovered.append(contentsOf: Self.filterDiscoveredGeminiModels(agyModels))
                 }
             case .ollama:
                 discovered.append(contentsOf: self.probeOllamaModelsSync(baseURL: effective))
@@ -762,6 +764,7 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
         let cleanup = {
             if process.isRunning {
                 process.terminate()
+                process.waitUntilExit()
             }
             try? FileManager.default.removeItem(at: tempDir)
         }
@@ -880,7 +883,11 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
                         if let modelsBlock = result?["models"] as? [String: Any],
                            let avail = modelsBlock["availableModels"] as? [[String: Any]] {
                             let ids = avail.compactMap { $0["modelId"] as? String }
-                            if let matched = Self.bestMatchingModelID(requested: modelID, available: ids) {
+                            if let matched = Self.bestMatchingModelID(
+                                requested: modelID,
+                                available: ids,
+                                preferredReasoning: request.configuration.reasoningLevel
+                            ) {
                                 resolvedEffectiveModel = matched
                             }
                         }
@@ -1003,7 +1010,7 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
         baseURL: String,
         forceRefresh: Bool,
         bearerToken: String? = nil,
-        timeout: TimeInterval = 0.7
+        timeout: TimeInterval = 1.2
     ) -> [String] {
         let key = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty, let url = Self.modelsURL(from: key) else { return [] }
@@ -1142,18 +1149,101 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
         return payload
     }
 
+    static func filterDiscoveredGeminiModels(_ models: [String]) -> [String] {
+        uniquePreservingOrder(models.filter { raw in
+            let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !lower.isEmpty else { return false }
+            if lower.hasSuffix(":strict") { return false }
+            return !GeminiModelAliases.isRetiredAntigravityModel(lower)
+        })
+    }
+
     static func proxySupportsModel(_ requestedID: String, offered: [String]) -> Bool {
-        guard !offered.isEmpty else { return false }
+        guard !offered.isEmpty, !GeminiModelAliases.isRetiredAntigravityModel(requestedID) else {
+            return false
+        }
         let target = requestedID.lowercased()
         return offered.contains { $0.lowercased() == target }
     }
 
-    static func bestMatchingModelID(requested: String, available: [String]) -> String? {
+    static func bestMatchingModelID(
+        requested: String,
+        available: [String],
+        preferredReasoning: GeminiReasoningLevel = .high
+    ) -> String? {
         guard !available.isEmpty else { return nil }
-        let lower = requested.lowercased()
-        if let exact = available.first(where: { $0.lowercased() == lower }) { return exact }
-        if let prefix = available.first(where: { $0.lowercased().hasPrefix(lower) }) { return prefix }
+        let cleaned = requested.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+
+        let normalizedRequested: String
+        if GeminiModelAliases.isRetiredAntigravityModel(cleaned) {
+            let (_, explicitEffort) = GeminiModelAliases.splitGeminiEffortSuffix(cleaned)
+            let level = explicitEffort ?? preferredReasoning
+            normalizedRequested = "gemini-4-hydrogen-\(level.rawValue)"
+        } else {
+            normalizedRequested = cleaned
+        }
+
+        let lower = normalizedRequested.lowercased()
+        if let exact = available.first(where: { $0.lowercased() == lower }) {
+            return exact
+        }
+
+        let (base, explicitEffort) = GeminiModelAliases.splitGeminiEffortSuffix(normalizedRequested)
+        let targetEffort = explicitEffort ?? preferredReasoning
+        let effortOrder = effortFallbackOrder(startingFrom: targetEffort)
+        let baseLower = base.lowercased()
+
+        for level in effortOrder {
+            let candidate = "\(baseLower)-\(level.rawValue)"
+            if let match = available.first(where: { $0.lowercased() == candidate }) {
+                return match
+            }
+        }
+
+        if let prefix = available.first(where: { $0.lowercased().hasPrefix(lower) }) {
+            return prefix
+        }
+
+        if lower.hasPrefix("gemini-") {
+            let liveGemini = available.filter { $0.lowercased().hasPrefix("gemini-") }
+            if !liveGemini.isEmpty {
+                let preferredFamilies: [String]
+                if baseLower.contains("hydrogen") || baseLower.contains("flash") || baseLower.contains("argon") {
+                    preferredFamilies = ["gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"]
+                } else if baseLower.contains("carbon") {
+                    preferredFamilies = ["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"]
+                } else {
+                    preferredFamilies = ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon"]
+                }
+                for family in preferredFamilies {
+                    for level in effortOrder {
+                        let candidate = "\(family)-\(level.rawValue)"
+                        if let match = liveGemini.first(where: { $0.lowercased() == candidate }) {
+                            return match
+                        }
+                    }
+                }
+                for level in effortOrder {
+                    let suffix = "-\(level.rawValue)"
+                    if let match = liveGemini.first(where: { $0.lowercased().hasSuffix(suffix) }) {
+                        return match
+                    }
+                }
+                return liveGemini.first
+            }
+        }
+
         return nil
+    }
+
+    private static func effortFallbackOrder(startingFrom level: GeminiReasoningLevel) -> [GeminiReasoningLevel] {
+        switch level {
+        case .xhigh: return [.xhigh, .high, .medium, .low]
+        case .high: return [.high, .medium, .xhigh, .low]
+        case .medium: return [.medium, .high, .low, .xhigh]
+        case .low: return [.low, .medium, .high, .xhigh]
+        }
     }
 
     static func mapToGoogleAPIModelID(_ id: String) -> String {
@@ -1165,7 +1255,9 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
             }
             return id
         }
-        if lower.contains("flash") { return "gemini-2.5-flash" }
+        if (lower.contains("flash") || lower.contains("hydrogen") || lower.contains("argon")) && !lower.contains("orchestrator") {
+            return "gemini-2.5-flash"
+        }
         return "gemini-2.5-pro"
     }
 
