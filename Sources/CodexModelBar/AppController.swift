@@ -868,7 +868,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                     return
                 }
 
-                self.inFlightAdvisorToken = self.advisorService.recommendModel(
+                let token = self.advisorService.recommendModel(
                     for: snapshot,
                     liveModels: hostModels,
                     configuration: evalConfig
@@ -878,7 +878,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                     self.barViews.forEach { $0.setBusyAdvisor(recommend: false, optimize: false) }
                     switch result {
                     case .success(let rec):
-                        self.advisorPopover.showRecommendationResult(rec, snapshot: snapshot, anchor: anchor)
+                        self.advisorPopover.finishLoading { [weak self] in
+                            self?.advisorPopover.showRecommendationResult(rec, snapshot: snapshot, anchor: anchor)
+                        }
                     case .failure(let err):
                         if (err as? GeminiClientError) == .cancelled { return }
                         self.advisorPopover.showMessage(
@@ -891,6 +893,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                         )
                     }
                 }
+                self.inFlightAdvisorToken = token
+                self.advisorPopover.followProgress(of: token)
             }
         }
     }
@@ -949,7 +953,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                     return
                 }
 
-                self.inFlightAdvisorToken = self.advisorService.optimizePrompt(
+                let token = self.advisorService.optimizePrompt(
                     for: snapshot,
                     configuration: optConfig
                 ) { [weak self] result in
@@ -958,7 +962,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                     self.barViews.forEach { $0.setBusyAdvisor(recommend: false, optimize: false) }
                     switch result {
                     case .success(let optimized):
-                        self.advisorPopover.showOptimizationResult(optimized, snapshot: snapshot, anchor: anchor)
+                        self.advisorPopover.finishLoading { [weak self] in
+                            self?.advisorPopover.showOptimizationResult(optimized, snapshot: snapshot, anchor: anchor)
+                        }
                     case .failure(let err):
                         if (err as? GeminiClientError) == .cancelled { return }
                         self.advisorPopover.showMessage(
@@ -971,6 +977,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                         )
                     }
                 }
+                self.inFlightAdvisorToken = token
+                self.advisorPopover.followProgress(of: token)
             }
         }
     }

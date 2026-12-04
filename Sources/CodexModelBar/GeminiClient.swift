@@ -59,11 +59,13 @@ struct GeminiCompletionResponse: Equatable, Sendable {
     let latencySeconds: Double
 }
 
-/// Thread-safe cancellation handle for in-flight HTTP or `agy acp` subprocess calls.
+/// Thread-safe cancellation and progress handle for in-flight HTTP or `agy acp` subprocess calls.
 final class GeminiRequestToken: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
     private var onCancelHandler: (() -> Void)?
+    private var onProgressHandler: ((AdvisorProgressEvent) -> Void)?
+    private var latestProgress: AdvisorProgressEvent?
 
     var isCancelled: Bool {
         lock.lock()
@@ -90,9 +92,29 @@ final class GeminiRequestToken: @unchecked Sendable {
             cancelled = true
             handler = onCancelHandler
             onCancelHandler = nil
+            onProgressHandler = nil
         }
         lock.unlock()
         handler?()
+    }
+
+    /// The request is already running when the caller subscribes, so the latest event is replayed.
+    /// The handler runs on whichever queue reports the event.
+    func setProgressHandler(_ handler: @escaping (AdvisorProgressEvent) -> Void) {
+        lock.lock()
+        onProgressHandler = cancelled ? nil : handler
+        let replay = cancelled ? nil : latestProgress
+        lock.unlock()
+        if let replay { handler(replay) }
+    }
+
+    func report(_ event: AdvisorProgressEvent) {
+        lock.lock()
+        latestProgress = event
+        let handler = onProgressHandler
+        let isCancelled = cancelled
+        lock.unlock()
+        if !isCancelled { handler?(event) }
     }
 }
 
@@ -286,6 +308,7 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
                 finish(.failure(GeminiClientError.cancelled))
                 return
             }
+            token.report(AdvisorProgressEvent(stage: .connecting))
 
             switch request.configuration.provider {
             case .gemini:
@@ -781,6 +804,7 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
         }
         token.setCancelHandler { task.cancel() }
         task.resume()
+        token.report(AdvisorProgressEvent(stage: .waiting))
     }
 
     // MARK: - Antigravity CLI ACP Transport (`agy acp`)
@@ -1311,6 +1335,8 @@ private final class AgyACPWorker: @unchecked Sendable {
     private var activeSessionID: String?
     private var activePromptID: Int?
     private var activeChunks: [String] = []
+    private var activeCharacterCount = 0
+    private var activeProgressToken: GeminiRequestToken?
 
     deinit {
         shutdown()
@@ -1446,6 +1472,7 @@ private final class AgyACPWorker: @unchecked Sendable {
             return
         }
 
+        token.report(AdvisorProgressEvent(stage: .waiting))
         do {
             let chunks = try runPromptSession(
                 sessionID: sid,
@@ -1578,6 +1605,8 @@ private final class AgyACPWorker: @unchecked Sendable {
         activeSessionID = sessionID
         activePromptID = rpcID
         activeChunks = []
+        activeCharacterCount = 0
+        activeProgressToken = token
         stateLock.unlock()
 
         defer {
@@ -1586,6 +1615,7 @@ private final class AgyACPWorker: @unchecked Sendable {
                 activeSessionID = nil
                 activePromptID = nil
                 activeChunks = []
+                activeProgressToken = nil
             }
             stateLock.unlock()
         }
@@ -1766,21 +1796,30 @@ private final class AgyACPWorker: @unchecked Sendable {
             return
         }
 
-        if msg["method"] as? String == "session/update",
-           let params = msg["params"] as? [String: Any],
-           let update = params["update"] as? [String: Any],
-           update["sessionUpdate"] as? String == "agent_message_chunk",
-           let content = update["content"] as? [String: Any],
-           content["type"] as? String == "text",
-           let textPart = content["text"] as? String {
-            stateLock.lock()
-            if self.process === proc,
-               activePromptID != nil,
-               (activeSessionID == nil || (params["sessionId"] as? String) == activeSessionID || params["sessionId"] == nil) {
+        guard msg["method"] as? String == "session/update",
+              let params = msg["params"] as? [String: Any],
+              let update = params["update"] as? [String: Any],
+              let kind = update["sessionUpdate"] as? String else { return }
+        let content = update["content"] as? [String: Any]
+        let textPart = content?["type"] as? String == "text" ? content?["text"] as? String : nil
+
+        var progress: AdvisorProgressEvent?
+        stateLock.lock()
+        if self.process === proc,
+           activePromptID != nil,
+           (activeSessionID == nil || (params["sessionId"] as? String) == activeSessionID || params["sessionId"] == nil) {
+            if kind == "agent_thought_chunk" {
+                // Only a heartbeat for the loading bar: reasoning text is never kept or shown.
+                progress = AdvisorProgressEvent(stage: .thinking)
+            } else if kind == "agent_message_chunk", let textPart {
                 activeChunks.append(textPart)
+                activeCharacterCount += textPart.count
+                progress = AdvisorProgressEvent(stage: .receiving, receivedCharacters: activeCharacterCount)
             }
-            stateLock.unlock()
         }
+        let progressToken = activeProgressToken
+        stateLock.unlock()
+        if let progress { progressToken?.report(progress) }
     }
 
     private func handleReaderEOF(for proc: Process) {
@@ -1800,6 +1839,7 @@ private final class AgyACPWorker: @unchecked Sendable {
         activeSessionID = nil
         activePromptID = nil
         activeChunks = []
+        activeProgressToken = nil
         stateLock.unlock()
 
         let err = GeminiClientError.transportFailed("agy ACP exited unexpectedly (status \(proc.terminationStatus)).")
@@ -1870,6 +1910,7 @@ private final class AgyACPWorker: @unchecked Sendable {
         activeSessionID = nil
         activePromptID = nil
         activeChunks = []
+        activeProgressToken = nil
         stateLock.unlock()
         return (proc, dir, waiters)
     }

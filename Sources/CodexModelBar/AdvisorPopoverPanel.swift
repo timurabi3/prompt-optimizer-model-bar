@@ -102,9 +102,13 @@ final class AdvisorPopoverCoordinator {
     var onReplaceDraft: ((String, PromptSnapshot, _ force: Bool, _ completion: @escaping (DesktopPromptBridge.DraftReplaceResult) -> Void) -> Void)?
     var onOpenSettings: (() -> Void)?
 
+    /// Typical request times on the default models. They only pace the loading bar.
+    private static let typicalRecommendationSeconds: TimeInterval = 10
+    private static let typicalOptimizationSeconds: TimeInterval = 25
+
     // Active panel control references for state updates
     private weak var containerView: ThemedPopoverContainerView?
-    private weak var statusSpinner: NSProgressIndicator?
+    private weak var loadingBar: AdvisorLoadingBarView?
     private weak var statusLabel: NSTextField?
     private weak var applyButton: NSButton?
     private weak var replaceButton: NSButton?
@@ -149,6 +153,7 @@ final class AdvisorPopoverCoordinator {
 
     func close() {
         onCancelRequest?()
+        retireLoadingBar()
         panel?.orderOut(nil)
         panel = nil
         activeMode = nil
@@ -158,28 +163,56 @@ final class AdvisorPopoverCoordinator {
         panel?.orderOut(nil)
     }
 
-    // MARK: - Recommendation Popover
+    // MARK: - Loading Progress
 
-    func showRecommendationLoading(anchor: NSView?, host: TargetHostApp, modelName: String) {
-        presentPanel(mode: .recommendation, allowsKeyFocus: false, anchor: anchor, size: CGSize(width: 410, height: 150)) { root in
-            let header = makeHeader(
-                title: "AI Model Recommendation",
-                symbolName: "sparkles",
-                hostLabel: host.shortLabel
-            )
-            let spinner = NSProgressIndicator()
-            spinner.style = .spinning
-            spinner.controlSize = .small
-            spinner.startAnimation(nil)
-            self.statusSpinner = spinner
+    /// Feeds a request into the bar on screen now; a later popover's bar never hears from it.
+    func followProgress(of token: GeminiRequestToken) {
+        token.setProgressHandler { [weak bar = loadingBar] event in
+            DispatchQueue.main.async { bar?.apply(event) }
+        }
+    }
 
-            let label = makeLabel("Analyzing unsent prompt with \(modelName)…", size: 12, color: .labelColor)
+    /// Shows the full bar for a moment before the result replaces it.
+    func finishLoading(then present: @escaping () -> Void) {
+        guard let bar = loadingBar, let loadingPanel = panel, loadingPanel.isVisible else {
+            present()
+            return
+        }
+        bar.finish()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            // Closed, cancelled or replaced while the bar was filling: the result is no longer wanted.
+            guard let self, self.panel === loadingPanel else { return }
+            present()
+        }
+    }
+
+    private func retireLoadingBar() {
+        loadingBar?.stopAnimating()
+        loadingBar = nil
+    }
+
+    private func presentLoading(
+        mode: Mode,
+        title: String,
+        symbolName: String,
+        hostLabel: String,
+        message: String,
+        anchor: NSView?,
+        width: CGFloat,
+        typicalSeconds: TimeInterval
+    ) {
+        let label = makeLabel(message, size: 12, color: .labelColor)
+        label.lineBreakMode = .byTruncatingMiddle
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // Widen to show the model name in full, but only up to a point.
+        let fittedWidth = min(max(width, ceil(label.intrinsicContentSize.width) + 32), 520)
+
+        presentPanel(mode: mode, allowsKeyFocus: false, anchor: anchor, size: CGSize(width: fittedWidth, height: 177)) { root in
+            let header = makeHeader(title: title, symbolName: symbolName, hostLabel: hostLabel)
             self.statusLabel = label
 
-            let row = NSStackView(views: [spinner, label])
-            row.orientation = .horizontal
-            row.alignment = .centerY
-            row.spacing = 8
+            let bar = AdvisorLoadingBarView(expectedSeconds: typicalSeconds)
+            self.loadingBar = bar
 
             let cancelBtn = makeButton(title: "Cancel", style: .secondary) { [weak self] in
                 self?.close()
@@ -187,7 +220,7 @@ final class AdvisorPopoverCoordinator {
             let footer = NSStackView(views: [NSView(), cancelBtn])
             footer.orientation = .horizontal
 
-            let stack = NSStackView(views: [header, row, footer])
+            let stack = NSStackView(views: [header, label, bar, footer])
             stack.orientation = .vertical
             stack.alignment = .leading
             stack.spacing = 12
@@ -199,9 +232,26 @@ final class AdvisorPopoverCoordinator {
                 stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
                 stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
                 header.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                label.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
+                bar.widthAnchor.constraint(equalTo: stack.widthAnchor),
                 footer.widthAnchor.constraint(equalTo: stack.widthAnchor),
             ])
         }
+    }
+
+    // MARK: - Recommendation Popover
+
+    func showRecommendationLoading(anchor: NSView?, host: TargetHostApp, modelName: String) {
+        presentLoading(
+            mode: .recommendation,
+            title: "AI Model Recommendation",
+            symbolName: "sparkles",
+            hostLabel: host.shortLabel,
+            message: "Analyzing unsent prompt with \(modelName)…",
+            anchor: anchor,
+            width: 410,
+            typicalSeconds: Self.typicalRecommendationSeconds
+        )
     }
 
     func showRecommendationResult(
@@ -342,45 +392,16 @@ final class AdvisorPopoverCoordinator {
     // MARK: - Optimization Popover
 
     func showOptimizationLoading(anchor: NSView?, host: TargetHostApp, modelName: String) {
-        presentPanel(mode: .optimization, allowsKeyFocus: false, anchor: anchor, size: CGSize(width: 430, height: 150)) { root in
-            let header = makeHeader(
-                title: "AI Prompt Optimizer",
-                symbolName: "wand.and.stars",
-                hostLabel: host.shortLabel
-            )
-            let spinner = NSProgressIndicator()
-            spinner.style = .spinning
-            spinner.controlSize = .small
-            spinner.startAnimation(nil)
-
-            let label = makeLabel("Optimizing prompt with \(modelName)…", size: 12, color: .labelColor)
-
-            let row = NSStackView(views: [spinner, label])
-            row.orientation = .horizontal
-            row.alignment = .centerY
-            row.spacing = 8
-
-            let cancelBtn = makeButton(title: "Cancel", style: .secondary) { [weak self] in
-                self?.close()
-            }
-            let footer = NSStackView(views: [NSView(), cancelBtn])
-            footer.orientation = .horizontal
-
-            let stack = NSStackView(views: [header, row, footer])
-            stack.orientation = .vertical
-            stack.alignment = .leading
-            stack.spacing = 12
-            stack.translatesAutoresizingMaskIntoConstraints = false
-            root.addSubview(stack)
-            NSLayoutConstraint.activate([
-                stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
-                stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-                stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-                stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
-                header.widthAnchor.constraint(equalTo: stack.widthAnchor),
-                footer.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            ])
-        }
+        presentLoading(
+            mode: .optimization,
+            title: "AI Prompt Optimizer",
+            symbolName: "wand.and.stars",
+            hostLabel: host.shortLabel,
+            message: "Optimizing prompt with \(modelName)…",
+            anchor: anchor,
+            width: 430,
+            typicalSeconds: Self.typicalOptimizationSeconds
+        )
     }
 
     func showOptimizationResult(
@@ -683,6 +704,7 @@ final class AdvisorPopoverCoordinator {
         size: CGSize,
         build: (NSView) -> Void
     ) {
+        retireLoadingBar()
         panel?.orderOut(nil)
         activeMode = mode
 
