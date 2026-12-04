@@ -4,6 +4,9 @@ import CodexModelBarCore
 /// Native configuration window allowing independent AI providers, models,
 /// reasoning depths, endpoints, and Keychain credentials for Model Evaluation vs. Prompt Optimization.
 final class AdvisorSettingsWindowController: NSWindowController {
+    private final class FlippedDocumentView: NSView {
+        override var isFlipped: Bool { true }
+    }
     enum TaskSection {
         case evaluation
         case optimization
@@ -13,6 +16,7 @@ final class AdvisorSettingsWindowController: NSWindowController {
         let section: TaskSection
         var provider: AdvisorProvider
         let providerPopup = NSPopUpButton()
+        let keyButton = NSButton(title: "API Key…", target: nil, action: nil)
         let transportPopup = NSPopUpButton()
         let modelCombo = NSComboBox()
         let refreshButton = NSButton(title: "Refresh", target: nil, action: nil)
@@ -52,6 +56,8 @@ final class AdvisorSettingsWindowController: NSWindowController {
     private let agyPathField = NSTextField()
     private let statusLabel = NSTextField(wrappingLabelWithString: "Checking available AI providers…")
     private let testStatusLabel = NSTextField(wrappingLabelWithString: "")
+    private let scrollView = NSScrollView()
+    private let settingsStack = NSStackView()
 
     private var discoveredGeminiModels: [String] = []
     private var discoveredOllamaModels: [String] = []
@@ -77,7 +83,7 @@ final class AdvisorSettingsWindowController: NSWindowController {
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 700, height: 720),
-            styleMask: [.titled, .closable, .miniaturizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
@@ -115,34 +121,61 @@ final class AdvisorSettingsWindowController: NSWindowController {
         sectionControls(for: section).modelCombo.objectValues.compactMap { $0 as? String }
     }
 
+    func setEndpointForTesting(_ endpoint: String, section: TaskSection) {
+        sectionControls(for: section).endpointField.stringValue = endpoint
+    }
+
+    func keyActionEnabledForTesting(section: TaskSection) -> Bool {
+        sectionControls(for: section).keyButton.isEnabled
+    }
+
+    @discardableResult
+    func saveSectionKeyForTesting(_ value: String, section: TaskSection) -> Bool {
+        saveKey(value, for: sectionControls(for: section).provider)
+    }
+
     private func sectionControls(for section: TaskSection) -> TaskSectionControls {
         section == .evaluation ? evalControls : optControls
     }
 
     private func contentViewSizeFit() {
-        guard let window, let contentView = window.contentView else { return }
-        contentView.layoutSubtreeIfNeeded()
-        let fitting = contentView.fittingSize
+        guard let window else { return }
+        settingsStack.layoutSubtreeIfNeeded()
+        let fitting = settingsStack.fittingSize
         if fitting.width > 0 && fitting.height > 0 {
-            window.setContentSize(NSSize(width: max(700, fitting.width), height: fitting.height))
+            let availableHeight = (window.screen ?? NSScreen.main)?.visibleFrame.height ?? 800
+            window.setContentSize(NSSize(width: max(700, fitting.width + 54), height: min(fitting.height + 32, availableHeight - 80)))
         }
     }
 
     private func buildUI() {
         guard let contentView = window?.contentView else { return }
 
-        let rootStack = NSStackView()
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        contentView.addSubview(scrollView)
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+        ])
+        let document = FlippedDocumentView()
+        scrollView.documentView = document
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor).isActive = true
+        let rootStack = settingsStack
         rootStack.orientation = .vertical
         rootStack.alignment = .leading
         rootStack.spacing = 12
         rootStack.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(rootStack)
+        document.addSubview(rootStack)
         NSLayoutConstraint.activate([
-            rootStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
-            rootStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 18),
-            rootStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -18),
-            rootStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16),
-            contentView.widthAnchor.constraint(greaterThanOrEqualToConstant: 700),
+            rootStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 16),
+            rootStack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 18),
+            rootStack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -18),
+            rootStack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -16),
         ])
 
         statusLabel.font = .systemFont(ofSize: 11.5)
@@ -236,6 +269,12 @@ final class AdvisorSettingsWindowController: NSWindowController {
         controls.providerPopup.tag = tag
         controls.providerPopup.target = self
         controls.providerPopup.action = #selector(providerPopupChanged(_:))
+        controls.keyButton.tag = tag
+        controls.keyButton.target = self
+        controls.keyButton.action = #selector(editSectionKey(_:))
+        let providerRow = NSStackView(views: [controls.providerPopup, controls.keyButton])
+        providerRow.orientation = .horizontal
+        providerRow.spacing = 6
 
         for kind in GeminiTransportKind.allCases {
             controls.transportPopup.addItem(withTitle: kind.displayName)
@@ -264,7 +303,7 @@ final class AdvisorSettingsWindowController: NSWindowController {
         controls.endpointField.widthAnchor.constraint(equalToConstant: 430).isActive = true
 
         let grid = NSGridView(views: [
-            [makeFormLabel("Provider:"), controls.providerPopup],
+            [makeFormLabel("Provider:"), providerRow],
             [makeFormLabel("Transport:"), controls.transportPopup],
             [makeFormLabel("Model:"), modelRow],
             [makeFormLabel("Reasoning Level:"), controls.effortControl],
@@ -345,7 +384,7 @@ final class AdvisorSettingsWindowController: NSWindowController {
 
         let currentEndpoint = controls.endpointField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let knownDefaults = Set(AdvisorProvider.allCases.map(\.defaultEndpoint))
-        if currentEndpoint.isEmpty || knownDefaults.contains(currentEndpoint) {
+        if newProvider != oldProvider || currentEndpoint.isEmpty || knownDefaults.contains(currentEndpoint) {
             controls.endpointField.stringValue = newProvider.defaultEndpoint
         }
         controls.endpointField.placeholderString = newProvider.defaultEndpoint
@@ -371,6 +410,8 @@ final class AdvisorSettingsWindowController: NSWindowController {
     }
 
     private func updateProviderDependentControls(for controls: TaskSectionControls) {
+        controls.keyButton.isEnabled = KeychainStore.account(for: controls.provider) != nil
+        controls.keyButton.toolTip = "Manage the \(controls.provider.shortName) credential in macOS Keychain"
         let isGemini = controls.provider == .gemini
         controls.transportPopup.isEnabled = isGemini
         controls.transportPopup.toolTip = isGemini
@@ -519,6 +560,47 @@ final class AdvisorSettingsWindowController: NSWindowController {
         updateKeyFieldStatus()
     }
 
+    @discardableResult
+    private func saveKey(_ value: String, for provider: AdvisorProvider) -> Bool {
+        let entered = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !entered.isEmpty, let account = KeychainStore.account(for: provider) else { return false }
+        return keyWriter(entered, account)
+    }
+
+    @objc private func editSectionKey(_ sender: NSButton) {
+        let provider = (sender.tag == 0 ? evalControls : optControls).provider
+        guard let account = KeychainStore.account(for: provider), let window else { return }
+        let alert = NSAlert()
+        alert.messageText = provider.apiKeyLabel
+        alert.informativeText = keyReader(account) == nil
+            ? "Enter the credential to save it in macOS Keychain."
+            : "A credential is already stored. Enter a replacement, or remove it."
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
+        field.placeholderString = provider.apiKeyLabel
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Save Key")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Remove Key")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            if response == .alertFirstButtonReturn {
+                guard self.saveKey(field.stringValue, for: provider) else {
+                    self.testStatusLabel.stringValue = "Could not save \(provider.shortName) key. Enter a key and check Keychain access."
+                    return
+                }
+                self.testStatusLabel.stringValue = "Saved \(provider.shortName) key to macOS Keychain."
+            } else if response == .alertThirdButtonReturn {
+                guard self.keyDeleter(account) else {
+                    self.testStatusLabel.stringValue = "Could not remove \(provider.shortName) key from Keychain."
+                    return
+                }
+                self.testStatusLabel.stringValue = "Removed \(provider.shortName) key from macOS Keychain."
+            } else { return }
+            self.updateKeyFieldStatus()
+            self.refreshBackendStatus()
+        }
+    }
+
     @objc private func saveSelectedAPIKey() {
         let provider = selectedKeyProvider
         guard let account = KeychainStore.account(for: provider) else { return }
@@ -527,7 +609,10 @@ final class AdvisorSettingsWindowController: NSWindowController {
             testStatusLabel.stringValue = "Enter a \(provider.shortName) API key before clicking Save Key."
             return
         }
-        _ = keyWriter(entered, account)
+        guard keyWriter(entered, account) else {
+            testStatusLabel.stringValue = "Could not save \(provider.shortName) key to macOS Keychain."
+            return
+        }
         updateKeyFieldStatus()
         testStatusLabel.stringValue = "Saved \(provider.shortName) API key to macOS Keychain."
         refreshBackendStatus()
@@ -540,7 +625,10 @@ final class AdvisorSettingsWindowController: NSWindowController {
         AdvisorPreferences.configuredAgyBinaryPath = agyPathField.stringValue
         let enteredKey = apiKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !enteredKey.isEmpty, let account = KeychainStore.account(for: selectedKeyProvider) {
-            _ = keyWriter(enteredKey, account)
+            guard keyWriter(enteredKey, account) else {
+                testStatusLabel.stringValue = "Could not save \(selectedKeyProvider.shortName) key to macOS Keychain."
+                return
+            }
         }
         window?.close()
     }
@@ -552,7 +640,10 @@ final class AdvisorSettingsWindowController: NSWindowController {
     @objc private func clearAPIKey() {
         let provider = selectedKeyProvider
         if let account = KeychainStore.account(for: provider) {
-            _ = keyDeleter(account)
+            guard keyDeleter(account) else {
+                testStatusLabel.stringValue = "Could not remove \(provider.shortName) key from macOS Keychain."
+                return
+            }
         }
         updateKeyFieldStatus()
         testStatusLabel.stringValue = "Cleared Keychain entry for \(provider.shortName)."

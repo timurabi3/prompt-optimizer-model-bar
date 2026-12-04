@@ -43,6 +43,11 @@ public enum GeminiModelAliases {
     }
 
     public static func migrateConfiguration(_ config: GeminiTaskConfiguration) -> (config: GeminiTaskConfiguration, didMigrate: Bool) {
+        if config.provider == .deepseek && ["deepseek-chat", "deepseek-reasoner"].contains(config.model.lowercased()) {
+            var updated = config
+            updated.model = "deepseek-flash"
+            return (updated, true)
+        }
         guard config.provider == .gemini, isRetiredAntigravityModel(config.model) else {
             return (config, false)
         }
@@ -182,7 +187,7 @@ public enum AdvisorProvider: String, Codable, CaseIterable, Equatable, Hashable,
         case .openai: return "gpt-4.1-mini"
         case .anthropic: return "claude-haiku-4-5"
         case .openrouter: return "google/gemini-2.5-flash"
-        case .deepseek: return "deepseek-chat"
+        case .deepseek: return "deepseek-flash"
         case .ollama: return "qwen2.5-coder:7b"
         case .customOpenAI: return "default"
         }
@@ -194,7 +199,7 @@ public enum AdvisorProvider: String, Codable, CaseIterable, Equatable, Hashable,
         case .openai: return "gpt-4.1"
         case .anthropic: return "claude-sonnet-4-6"
         case .openrouter: return "anthropic/claude-sonnet-4.5"
-        case .deepseek: return "deepseek-reasoner"
+        case .deepseek: return "deepseek-v4-pro"
         case .ollama: return "qwen2.5-coder:14b"
         case .customOpenAI: return "default"
         }
@@ -246,8 +251,8 @@ public enum AdvisorProvider: String, Codable, CaseIterable, Equatable, Hashable,
             ]
         case .deepseek:
             return [
-                "deepseek-chat",
-                "deepseek-reasoner",
+                "deepseek-flash",
+                "deepseek-v4-pro",
             ]
         case .ollama:
             return [
