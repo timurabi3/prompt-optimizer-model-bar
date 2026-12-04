@@ -5,6 +5,8 @@ import CodexModelBarCore
 
 final class AdvisorLoadingBarTests: XCTestCase {
     private var coordinator: AdvisorPopoverCoordinator!
+    private let claudeLight = HostThemeProfile(host: .claudeDesktop, mode: .light, surfaceHex: "#FFFFFF", source: "test")
+    private let antigravityDark = HostThemeProfile(host: .antigravityIDE, mode: .dark, surfaceHex: "#1F1F1F", source: "test")
 
     override func setUp() {
         super.setUp()
@@ -16,6 +18,12 @@ final class AdvisorLoadingBarTests: XCTestCase {
         coordinator.close()
         coordinator = nil
         super.tearDown()
+    }
+
+    private func makeRun(thinkSeconds: Double = 8) -> AdvisorRunProgress {
+        AdvisorRunProgress(key: "test") { _ in
+            AdvisorProgressPlan(setupSeconds: 1, coldSetupSeconds: 4, thinkSeconds: thinkSeconds, answerCharacters: 900, answerSeconds: 1)
+        }
     }
 
     private func descendants(of view: NSView?) -> [NSView] {
@@ -32,10 +40,16 @@ final class AdvisorLoadingBarTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
 
+    private func render(_ view: NSView) throws -> NSBitmapImageRep {
+        let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep
+    }
+
     func testBothLoadingPopoversShowAnAnimatingBarInsteadOfASpinner() throws {
         let shows: [() -> Void] = [
-            { self.coordinator.showRecommendationLoading(anchor: nil, host: .claudeDesktop, modelName: "Gemini · test") },
-            { self.coordinator.showOptimizationLoading(anchor: nil, host: .codex, modelName: "Gemini · test") },
+            { self.coordinator.showRecommendationLoading(anchor: nil, host: .claudeDesktop, modelName: "Gemini · test", progress: self.makeRun()) },
+            { self.coordinator.showOptimizationLoading(anchor: nil, host: .codex, modelName: "Gemini · test", progress: self.makeRun()) },
         ]
         for show in shows {
             show()
@@ -45,13 +59,43 @@ final class AdvisorLoadingBarTests: XCTestCase {
 
             XCTAssertTrue(bar.isAnimating)
             XCTAssertFalse(descendants(of: panelContent).contains { $0 is NSProgressIndicator })
-            XCTAssertEqual(bar.frame.width, panelContent.bounds.width - 32, accuracy: 1, "The bar spans the popover")
+            XCTAssertEqual(bar.frame.width, panelContent.bounds.width - 32, accuracy: 1, "the bar spans the popover")
             XCTAssertEqual(bar.frame.height, bar.intrinsicContentSize.height, accuracy: 1)
         }
     }
 
+    func testTheBarUsesTheHostAccentOnATrackFromThePopoverTheme() throws {
+        coordinator.setTheme(claudeLight)
+        coordinator.showOptimizationLoading(anchor: nil, host: .claudeDesktop, modelName: "Gemini · test", progress: makeRun())
+        let bar = try visibleBar()
+
+        XCTAssertEqual(bar.fillColor, HostThemePalette.accentColor(for: claudeLight))
+        XCTAssertEqual(bar.trackColor, HostThemePalette.hostBadgeFill(for: claudeLight))
+
+        coordinator.setTheme(antigravityDark)
+
+        XCTAssertEqual(bar.fillColor, HostThemePalette.accentColor(for: antigravityDark))
+        XCTAssertEqual(bar.trackColor, HostThemePalette.hostBadgeFill(for: antigravityDark))
+    }
+
+    func testTheBarDrawsNoBackgroundOfItsOwn() throws {
+        coordinator.setTheme(antigravityDark)
+        coordinator.showRecommendationLoading(anchor: nil, host: .antigravityIDE, modelName: "Gemini · test", progress: makeRun())
+        coordinator.panelForTesting?.contentView?.layoutSubtreeIfNeeded()
+        let bar = try visibleBar()
+        let rep = try render(bar)
+        let scale = CGFloat(rep.pixelsWide) / bar.bounds.width
+        let unfilledTrack = NSPoint(x: bar.trackRect.maxX - 12, y: bar.trackRect.midY)
+
+        let corner = try XCTUnwrap(rep.colorAt(x: 0, y: 0))
+        let track = try XCTUnwrap(rep.colorAt(x: Int(unfilledTrack.x * scale), y: Int(unfilledTrack.y * scale)))
+
+        XCTAssertEqual(corner.alphaComponent, 0, accuracy: 0.01)
+        XCTAssertLessThan(track.alphaComponent, 0.2, "the empty track is a light tint, so the popover shows through")
+    }
+
     func testDefaultModelNamesAreShownInFull() throws {
-        coordinator.showRecommendationLoading(anchor: nil, host: .claudeDesktop, modelName: "Gemini · gemini-4-hydrogen-medium")
+        coordinator.showRecommendationLoading(anchor: nil, host: .claudeDesktop, modelName: "Gemini · gemini-4-hydrogen-medium", progress: makeRun())
         let content = try XCTUnwrap(coordinator.panelForTesting?.contentView)
         content.layoutSubtreeIfNeeded()
 
@@ -65,7 +109,7 @@ final class AdvisorLoadingBarTests: XCTestCase {
     func testVeryLongModelNamesAreTruncatedAtAMaximumWidth() throws {
         let name = "Custom OpenAI-Compatible · " + String(repeating: "very-long-model-id-", count: 8)
 
-        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: name)
+        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: name, progress: makeRun())
         let panel = try XCTUnwrap(coordinator.panelForTesting)
         panel.contentView?.layoutSubtreeIfNeeded()
 
@@ -73,47 +117,64 @@ final class AdvisorLoadingBarTests: XCTestCase {
         XCTAssertEqual(try visibleBar().frame.width, 488, accuracy: 1)
     }
 
-    func testTheBarAndItsAccessibilityValueFollowTheRequestToken() throws {
-        coordinator.showOptimizationLoading(anchor: nil, host: .codex, modelName: "Gemini · test")
+    func testThePopoverHeightFitsItsContent() throws {
+        coordinator.showOptimizationLoading(anchor: nil, host: .codex, modelName: "Gemini · test", progress: makeRun())
+        let panel = try XCTUnwrap(coordinator.panelForTesting)
+        let content = try XCTUnwrap(panel.contentView)
+        content.layoutSubtreeIfNeeded()
+        let stack = try XCTUnwrap(content.subviews.compactMap { $0 as? NSStackView }.first)
+
+        XCTAssertEqual(panel.frame.height, stack.fittingSize.height + 28, accuracy: 1)
+    }
+
+    func testTheBarShowsTheRunsLiveEventsAndAnnouncesThem() throws {
+        let run = makeRun()
+        coordinator.showOptimizationLoading(anchor: nil, host: .codex, modelName: "Gemini · test", progress: run)
         let token = GeminiRequestToken()
-        coordinator.followProgress(of: token)
+        run.follow(token)
 
         DispatchQueue.global().async {
-            token.report(AdvisorProgressEvent(stage: .receiving, receivedCharacters: 321))
+            token.report(.sent)
+            token.report(.answer(characters: 321))
         }
         runMainLoop(for: 0.2)
 
         let bar = try visibleBar()
-        XCTAssertEqual(bar.progress.stage, .receiving)
-        XCTAssertEqual(bar.progress.receivedCharacters, 321)
+        XCTAssertTrue(bar.run === run)
+        XCTAssertEqual(run.progress.stage, .writing)
         XCTAssertEqual(bar.accessibilityRole(), .progressIndicator)
-        XCTAssertTrue((bar.accessibilityValue() as? String)?.hasPrefix("Receiving answer · 321 chars") == true)
+        XCTAssertEqual((bar.accessibilityValue() as? NSNumber)?.intValue, run.progress.percent)
+        XCTAssertTrue(bar.accessibilityValueDescription()?.hasPrefix("Writing answer · 321 chars") == true)
     }
 
     func testProgressFromAnEarlierRequestNeverReachesTheNewBar() throws {
-        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "Gemini · test")
+        let first = makeRun()
+        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "Gemini · test", progress: first)
         let earlier = GeminiRequestToken()
-        coordinator.followProgress(of: earlier)
+        first.follow(earlier)
+        let second = makeRun()
 
-        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "Gemini · test")
-        earlier.report(AdvisorProgressEvent(stage: .receiving, receivedCharacters: 9))
+        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "Gemini · test", progress: second)
+        earlier.report(.answer(characters: 9))
         runMainLoop(for: 0.2)
 
-        XCTAssertEqual(try visibleBar().progress.stage, .readingPrompt)
+        XCTAssertTrue(try visibleBar().run === second)
+        XCTAssertEqual(second.progress.stage, .readingPrompt)
     }
 
     func testTheBarKeepsMovingWhileTheModelWorks() throws {
-        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "Gemini · test")
-        let bar = try visibleBar()
-        let before = bar.progress.fraction
+        let run = makeRun(thinkSeconds: 10)
+        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "Gemini · test", progress: run)
+        run.apply(.sent)
+        let before = run.progress.fraction
 
         runMainLoop(for: 0.4)
 
-        XCTAssertGreaterThan(bar.progress.fraction, before)
+        XCTAssertGreaterThan(run.progress.fraction, before)
     }
 
     func testClosingThePopoverStopsTheAnimation() throws {
-        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "Gemini · test")
+        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "Gemini · test", progress: makeRun())
         let bar = try visibleBar()
 
         coordinator.close()
@@ -122,33 +183,34 @@ final class AdvisorLoadingBarTests: XCTestCase {
     }
 
     func testReplacingTheLoadingPopoverStopsTheOldAnimation() throws {
-        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "Gemini · test")
+        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "Gemini · test", progress: makeRun())
         let first = try visibleBar()
 
-        coordinator.showOptimizationLoading(anchor: nil, host: .codex, modelName: "Gemini · test")
+        coordinator.showOptimizationLoading(anchor: nil, host: .codex, modelName: "Gemini · test", progress: makeRun())
 
         XCTAssertFalse(first.isAnimating)
         XCTAssertTrue(try visibleBar().isAnimating)
     }
 
-    func testFinishingFillsTheBarBeforeShowingTheResult() throws {
-        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "Gemini · test")
-        let bar = try visibleBar()
+    func testAFinishedRunShowsTheFullBarBeforeTheResult() throws {
+        let run = makeRun()
+        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "Gemini · test", progress: run)
         let shown = expectation(description: "result presented")
         var presented = false
 
+        run.complete()
         coordinator.finishLoading {
             presented = true
             shown.fulfill()
         }
 
-        XCTAssertEqual(bar.progress.fraction, 1)
-        XCTAssertFalse(presented, "The full bar is visible for a moment first")
+        XCTAssertEqual(try visibleBar().run.progress.fraction, 1)
+        XCTAssertFalse(presented, "the full bar is visible for a moment first")
         wait(for: [shown], timeout: 2)
     }
 
     func testAResultIsDroppedWhenThePopoverIsClosedWhileTheBarFills() {
-        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "Gemini · test")
+        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "Gemini · test", progress: makeRun())
         var presented = false
 
         coordinator.finishLoading { presented = true }
@@ -159,7 +221,7 @@ final class AdvisorLoadingBarTests: XCTestCase {
     }
 
     func testAResultForAHiddenPopoverIsShownImmediately() {
-        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "Gemini · test")
+        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "Gemini · test", progress: makeRun())
         coordinator.hideWithoutCancelling()
         var presented = false
 

@@ -7,6 +7,7 @@ enum AdvisorPreferences {
     private static let optimizationKey = "advisor.optimizationConfig.v1"
     private static let agyBinaryKey = "advisor.agyBinaryPath.v1"
     private static let includeContextKey = "advisor.includeConversationContext.v1"
+    private static let progressHistoryKey = "advisor.progressHistory.v1"
 
     static var evaluationConfig: GeminiTaskConfiguration {
         get {
@@ -49,6 +50,23 @@ enum AdvisorPreferences {
             if let data = try? JSONEncoder().encode(newValue) {
                 UserDefaults.standard.set(data, forKey: optimizationKey)
             }
+        }
+    }
+
+    /// Measured request timings that pace the loading bar (timings and character counts only).
+    static func progressHistory(in defaults: UserDefaults = .standard) -> AdvisorProgressHistory {
+        guard let data = defaults.data(forKey: progressHistoryKey),
+              let history = try? JSONDecoder().decode(AdvisorProgressHistory.self, from: data) else {
+            return AdvisorProgressHistory()
+        }
+        return history
+    }
+
+    static func recordProgress(_ sample: AdvisorRunSample, for key: String, in defaults: UserDefaults = .standard) {
+        var history = progressHistory(in: defaults)
+        history.record(sample, for: key)
+        if let data = try? JSONEncoder().encode(history) {
+            defaults.set(data, forKey: progressHistoryKey)
         }
     }
 

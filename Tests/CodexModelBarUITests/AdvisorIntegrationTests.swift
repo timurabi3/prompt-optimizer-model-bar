@@ -184,7 +184,7 @@ final class AdvisorIntegrationTests: XCTestCase {
         let coordinator = AdvisorPopoverCoordinator()
         defer { coordinator.close() }
         coordinator.setTheme(claudeLight)
-        coordinator.showRecommendationLoading(anchor: nil, host: .claudeDesktop, modelName: "gemini-3.8-flash-medium")
+        coordinator.showRecommendationLoading(anchor: nil, host: .claudeDesktop, modelName: "gemini-3.8-flash-medium", progress: AdvisorRunProgress(task: .recommendation, configuration: .defaultEvaluation, history: AdvisorProgressHistory()))
         XCTAssertEqual(coordinator.currentPanelAppearanceNameForTesting, .aqua)
         coordinator.setTheme(darkProfile)
         XCTAssertEqual(coordinator.currentPanelAppearanceNameForTesting, .darkAqua)
@@ -205,7 +205,7 @@ final class AdvisorIntegrationTests: XCTestCase {
         XCTAssertEqual(bar.appearance?.name, .darkAqua)
 
         coordinator.setTheme(agDark)
-        coordinator.showRecommendationLoading(anchor: nil, host: .antigravityIDE, modelName: "gemini-3.8-flash-medium")
+        coordinator.showRecommendationLoading(anchor: nil, host: .antigravityIDE, modelName: "gemini-3.8-flash-medium", progress: AdvisorRunProgress(task: .recommendation, configuration: .defaultEvaluation, history: AdvisorProgressHistory()))
         XCTAssertEqual(coordinator.currentPanelAppearanceNameForTesting, .darkAqua)
     }
 
@@ -360,7 +360,7 @@ final class AdvisorIntegrationTests: XCTestCase {
         let coordinator = AdvisorPopoverCoordinator()
         defer { coordinator.close() }
 
-        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "gemini-3.8-flash-medium")
+        coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "gemini-3.8-flash-medium", progress: AdvisorRunProgress(task: .recommendation, configuration: .defaultEvaluation, history: AdvisorProgressHistory()))
         XCTAssertEqual(coordinator.activeMode, .recommendation)
         XCTAssertTrue(coordinator.isVisible)
 

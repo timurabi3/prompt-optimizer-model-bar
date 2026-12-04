@@ -2,114 +2,173 @@ import XCTest
 @testable import CodexModelBarCore
 
 final class AdvisorProgressTests: XCTestCase {
-    private func event(_ stage: AdvisorStage, chars: Int = 0) -> AdvisorProgressEvent {
-        AdvisorProgressEvent(stage: stage, receivedCharacters: chars)
-    }
+    /// A request measured at 1 s setup (5 s when the backend has to start), 8 s model time,
+    /// and a 900-character answer streamed in 1 s: 10 s in total.
+    private let plan = AdvisorProgressPlan(
+        setupSeconds: 1,
+        coldSetupSeconds: 5,
+        thinkSeconds: 8,
+        answerCharacters: 900,
+        answerSeconds: 1
+    )
 
-    func testStartsAtReadingPromptWithASmallVisibleFill() {
-        let progress = AdvisorProgress(expectedSeconds: 10, startedAt: 100)
+    func testStartsReadingThePromptWithASmallVisibleFill() {
+        let progress = AdvisorProgress(plan: plan, startedAt: 100)
 
         XCTAssertEqual(progress.stage, .readingPrompt)
         XCTAssertGreaterThan(progress.fraction, 0)
-        XCTAssertLessThan(progress.fraction, 0.1)
+        XCTAssertLessThan(progress.fraction, 0.05)
     }
 
-    func testFillGrowsWithTimeButNeverFillsTheBarWhileWaiting() {
-        var progress = AdvisorProgress(expectedSeconds: 10, startedAt: 0)
-        progress.apply(event(.waiting), at: 0)
-        let atEntry = progress.fraction
+    func testARunThatMatchesItsMeasuredPlanFillsInStepWithElapsedTime() {
+        var progress = AdvisorProgress(plan: plan, startedAt: 0)
+        var previous = progress.fraction
 
-        progress.advance(to: 3)
-        let afterThreeSeconds = progress.fraction
-        progress.advance(to: 10_000)
+        for tick in 1...100 {
+            let now = Double(tick) / 10
+            switch tick {
+            case 2: progress.apply(.connecting(launchingBackend: false), at: now)
+            case 10: progress.apply(.sent, at: now)
+            case 30, 50, 70: progress.apply(.thought, at: now)
+            case 91...100: progress.apply(.answer(characters: 90 * (tick - 90)), at: now)
+            default: progress.advance(to: now)
+            }
+            if tick == 100 { progress.complete(at: now) }
 
-        XCTAssertGreaterThan(afterThreeSeconds, atEntry)
-        XCTAssertGreaterThan(progress.fraction, 0.85)
-        XCTAssertLessThanOrEqual(progress.fraction, 0.9)
+            XCTAssertEqual(progress.fraction, now / 10, accuracy: 0.08, "at \(now) s")
+            XCTAssertGreaterThanOrEqual(progress.fraction, previous, "at \(now) s")
+            previous = progress.fraction
+        }
+        XCTAssertEqual(progress.fraction, 1)
     }
 
-    func testReachingALaterStageRaisesTheFillAtOnce() {
-        var progress = AdvisorProgress(expectedSeconds: 25, startedAt: 0)
+    func testASlowerRunKeepsMovingButLeavesTheAnswersShareForTheAnswer() {
+        var progress = AdvisorProgress(plan: plan, startedAt: 0)
+        progress.apply(.sent, at: 1)
 
-        progress.apply(event(.receiving, chars: 12), at: 0.1)
+        progress.advance(to: 20)
+        let after20Seconds = progress.fraction
+        progress.advance(to: 30)
 
-        XCTAssertEqual(progress.stage, .receiving)
-        XCTAssertGreaterThanOrEqual(progress.fraction, 0.75)
-        XCTAssertLessThan(progress.fraction, 1)
+        XCTAssertGreaterThan(progress.fraction, after20Seconds)
+        XCTAssertLessThan(progress.fraction, 0.9)
     }
 
-    func testEventsFromAnEarlierStageAreIgnored() {
-        var progress = AdvisorProgress(expectedSeconds: 10, startedAt: 0)
-        progress.apply(event(.thinking), at: 2)
+    func testAFasterRunJumpsAheadAtEachRealEvent() {
+        var progress = AdvisorProgress(plan: plan, startedAt: 0)
+
+        progress.apply(.sent, at: 0.3)
+        XCTAssertGreaterThanOrEqual(progress.fraction, 0.1, "setup finished early")
+
+        progress.apply(.answer(characters: 10), at: 3)
+        XCTAssertGreaterThanOrEqual(progress.fraction, 0.9, "the model answered early")
+    }
+
+    func testAnswerProgressFollowsReceivedCharacters() {
+        var progress = AdvisorProgress(plan: plan, startedAt: 0)
+        progress.apply(.sent, at: 1)
+
+        progress.apply(.answer(characters: 450), at: 9)
+        XCTAssertEqual(progress.fraction, 0.95, accuracy: 0.001)
+        progress.apply(.answer(characters: 675), at: 9.2)
+        XCTAssertEqual(progress.fraction, 0.975, accuracy: 0.001)
+
+        progress.apply(.answer(characters: 5000), at: 9.5)
+        XCTAssertLessThan(progress.fraction, 1, "a longer answer than measured slows down instead of finishing")
+        XCTAssertEqual(progress.percent, 99)
+    }
+
+    func testStartingTheBackendSwitchesToTheMeasuredColdStartTime() {
+        var progress = AdvisorProgress(plan: plan, startedAt: 0)
+
+        progress.apply(.connecting(launchingBackend: true), at: 0.1)
+        progress.advance(to: 2.5)
+
+        // Cold: 5 s setup of 5 + 8 + 1 = 14 s, half of it done.
+        XCTAssertEqual(progress.stage, .startingUp)
+        XCTAssertEqual(progress.fraction, 5.0 / 14 * 0.5, accuracy: 0.001)
+    }
+
+    func testTheFillNeverMovesBackwards() {
+        var progress = AdvisorProgress(plan: plan, startedAt: 0)
+        progress.apply(.sent, at: 0.5)
+        progress.apply(.thought, at: 4)
         let fill = progress.fraction
 
-        // The Auto transport reports "connecting" again when it falls back to another backend.
-        progress.apply(event(.connecting), at: 2)
+        // The Auto transport starts another backend after a failure, and the plan gets slower.
+        progress.apply(.connecting(launchingBackend: true), at: 4)
+        progress.replan(AdvisorProgressPlan(
+            setupSeconds: 1, coldSetupSeconds: 5, thinkSeconds: 80, answerCharacters: 900, answerSeconds: 1
+        ))
+        progress.advance(to: 4.1)
 
         XCTAssertEqual(progress.stage, .thinking)
-        XCTAssertEqual(progress.fraction, fill)
+        XCTAssertGreaterThanOrEqual(progress.fraction, fill)
     }
 
-    func testEveryStreamedChunkVisiblyAdvancesTheFill() {
-        var progress = AdvisorProgress(expectedSeconds: 25, startedAt: 0)
-        progress.apply(event(.thinking), at: 5)
-        var previous = progress.fraction
+    func testCompletingFillsTheBarAndIgnoresLateEvents() {
+        var progress = AdvisorProgress(plan: plan, startedAt: 0)
+        progress.apply(.sent, at: 1)
 
-        for _ in 0..<5 {
-            progress.apply(event(.thinking), at: 5)
-            XCTAssertGreaterThan(progress.fraction, previous + 0.005)
-            previous = progress.fraction
-        }
-    }
+        progress.complete(at: 6)
+        progress.apply(.answer(characters: 99), at: 7)
+        progress.advance(to: 8)
 
-    func testFillOnlyMovesForwardThroughARecordedAgyStream() {
-        // Timings recorded from a live `agy acp` Neon XHigh request.
-        let stream: [(TimeInterval, AdvisorStage, Int)] = [
-            (0.1, .connecting, 0), (1.6, .waiting, 0), (5.4, .thinking, 0), (8.9, .thinking, 0),
-            (12.2, .thinking, 0), (15.3, .thinking, 0), (18.3, .thinking, 0),
-            (19.3, .receiving, 121), (20.2, .receiving, 749), (22.1, .receiving, 2064),
-        ]
-        var progress = AdvisorProgress(expectedSeconds: 25, startedAt: 0)
-        var previous = progress.fraction
-        var clock: TimeInterval = 0
-
-        for (time, stage, chars) in stream {
-            while clock + 0.25 < time {
-                clock += 0.25
-                progress.advance(to: clock)
-                XCTAssertGreaterThanOrEqual(progress.fraction, previous)
-                previous = progress.fraction
-            }
-            progress.apply(event(stage, chars: chars), at: time)
-            XCTAssertGreaterThanOrEqual(progress.fraction, previous)
-            XCTAssertLessThan(progress.fraction, 1)
-            previous = progress.fraction
-        }
-        XCTAssertGreaterThan(progress.fraction, 0.85)
-        XCTAssertEqual(progress.receivedCharacters, 2064)
-    }
-
-    func testCompleteFillsTheBarAndIgnoresLateEvents() {
-        var progress = AdvisorProgress(expectedSeconds: 10, startedAt: 0)
-        progress.apply(event(.waiting), at: 1)
-
-        progress.complete()
-        progress.apply(event(.receiving, chars: 99), at: 2)
-        progress.advance(to: 3)
-
-        XCTAssertEqual(progress.stage, .complete)
+        XCTAssertEqual(progress.stage, .done)
         XCTAssertEqual(progress.fraction, 1)
-        XCTAssertEqual(progress.statusText(at: 3), "Done")
+        XCTAssertEqual(progress.stageText, "Done")
+        XCTAssertEqual(progress.detailText(at: 8), "100% · 6s")
     }
 
-    func testStatusTextNamesTheStageReceivedCharactersAndElapsedSeconds() {
-        var progress = AdvisorProgress(expectedSeconds: 25, startedAt: 100)
-        XCTAssertEqual(progress.statusText(at: 100.4), "Reading your prompt · 0s")
+    func testCaptionShowsTheStageLiveCountsPercentAndElapsedTime() {
+        var progress = AdvisorProgress(plan: plan, startedAt: 100)
+        XCTAssertEqual(progress.stageText, "Reading your prompt…")
 
-        progress.apply(event(.thinking), at: 105)
-        XCTAssertEqual(progress.statusText(at: 112.9), "Thinking · 12s")
+        progress.apply(.connecting(launchingBackend: false), at: 100.1)
+        XCTAssertEqual(progress.stageText, "Connecting…")
+        progress.apply(.connecting(launchingBackend: true), at: 100.2)
+        XCTAssertEqual(progress.stageText, "Starting up…")
+        progress.apply(.sent, at: 101)
+        XCTAssertEqual(progress.stageText, "Waiting for the model…")
+        progress.apply(.thought, at: 103)
+        XCTAssertEqual(progress.stageText, "Thinking · 1 step")
+        progress.apply(.thought, at: 105)
+        XCTAssertEqual(progress.stageText, "Thinking · 2 steps")
 
-        progress.apply(event(.receiving, chars: 1240), at: 119)
-        XCTAssertEqual(progress.statusText(at: 120), "Receiving answer · 1240 chars · 20s")
+        // Cold plan: 5 s setup, then 4 of 8 s thinking done: (5 + 4) / 14 = 64 %.
+        XCTAssertEqual(progress.detailText(at: 105.4), "64% · 5s")
+
+        progress.apply(.answer(characters: 1240), at: 109)
+        XCTAssertEqual(progress.stageText, "Writing answer · 1240 chars")
+    }
+
+    func testACompletedRunReportsWhatItMeasured() {
+        var progress = AdvisorProgress(plan: plan, startedAt: 10)
+        progress.apply(.connecting(launchingBackend: true), at: 10.1)
+        progress.apply(.sent, at: 13)
+        progress.apply(.thought, at: 15)
+        XCTAssertNil(progress.sample(promptCharacters: 80), "nothing to learn from an unfinished run")
+
+        progress.apply(.answer(characters: 300), at: 21)
+        progress.apply(.answer(characters: 1500), at: 22.5)
+        progress.complete(at: 23)
+
+        XCTAssertEqual(progress.sample(promptCharacters: 80), AdvisorRunSample(
+            setupSeconds: 3, launchedBackend: true, thinkSeconds: 8,
+            answerSeconds: 2, answerCharacters: 1500, promptCharacters: 80
+        ))
+    }
+
+    func testAnAnswerThatArrivesInOnePieceCountsAsModelTime() {
+        var progress = AdvisorProgress(plan: plan, startedAt: 0)
+        progress.apply(.connecting(launchingBackend: false), at: 0.1)
+        progress.apply(.sent, at: 0.5)
+
+        progress.complete(at: 6.5)
+
+        XCTAssertEqual(progress.sample(promptCharacters: 40), AdvisorRunSample(
+            setupSeconds: 0.5, launchedBackend: false, thinkSeconds: 6,
+            answerSeconds: 0, answerCharacters: 0, promptCharacters: 40
+        ))
     }
 }

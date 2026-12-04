@@ -234,7 +234,7 @@ final class ShowcaseMediaRendererTests: XCTestCase {
 
         // Light Claude Recommendation Loading + Result
         coordinator.setTheme(claudeLight)
-        coordinator.showRecommendationLoading(anchor: anchorView, host: .claudeDesktop, modelName: "Gemini · gemini-3.8-flash-medium")
+        coordinator.showRecommendationLoading(anchor: anchorView, host: .claudeDesktop, modelName: "Gemini · gemini-3.8-flash-medium", progress: AdvisorRunProgress(task: .recommendation, configuration: .defaultEvaluation, history: AdvisorProgressHistory()))
         try savePopoverPNG(coordinator: coordinator, mode: .light, to: outDir.appendingPathComponent("popover_claude_rec_loading.png"))
 
         let rec = ModelRecommendation(
@@ -265,7 +265,7 @@ final class ShowcaseMediaRendererTests: XCTestCase {
 
         // Dark Antigravity Optimization Loading + Result
         coordinator.setTheme(agDark)
-        coordinator.showOptimizationLoading(anchor: anchorView, host: .antigravityIDE, modelName: "Gemini · gemini-4-neon-xhigh")
+        coordinator.showOptimizationLoading(anchor: anchorView, host: .antigravityIDE, modelName: "Gemini · gemini-4-neon-xhigh", progress: AdvisorRunProgress(task: .optimization, configuration: .defaultOptimization, history: AdvisorProgressHistory()))
         try savePopoverPNG(coordinator: coordinator, mode: .dark, to: outDir.appendingPathComponent("popover_antigravity_opt_loading.png"))
 
         let opt = PromptOptimizationResult(

@@ -65,7 +65,7 @@ final class GeminiRequestToken: @unchecked Sendable {
     private var cancelled = false
     private var onCancelHandler: (() -> Void)?
     private var onProgressHandler: ((AdvisorProgressEvent) -> Void)?
-    private var latestProgress: AdvisorProgressEvent?
+    private var progressLog: [AdvisorProgressEvent] = []
 
     var isCancelled: Bool {
         lock.lock()
@@ -98,23 +98,31 @@ final class GeminiRequestToken: @unchecked Sendable {
         handler?()
     }
 
-    /// The request is already running when the caller subscribes, so the latest event is replayed.
+    /// The request is already running when the caller subscribes, so earlier events are replayed first.
     /// The handler runs on whichever queue reports the event.
     func setProgressHandler(_ handler: @escaping (AdvisorProgressEvent) -> Void) {
         lock.lock()
         onProgressHandler = cancelled ? nil : handler
-        let replay = cancelled ? nil : latestProgress
+        let replay = cancelled ? [] : progressLog
         lock.unlock()
-        if let replay { handler(replay) }
+        replay.forEach(handler)
     }
 
     func report(_ event: AdvisorProgressEvent) {
         lock.lock()
-        latestProgress = event
+        guard !cancelled else {
+            lock.unlock()
+            return
+        }
+        // Answer counts are cumulative, so the log keeps only the latest one in a row.
+        if case .answer = event, case .answer? = progressLog.last {
+            progressLog[progressLog.count - 1] = event
+        } else {
+            progressLog.append(event)
+        }
         let handler = onProgressHandler
-        let isCancelled = cancelled
         lock.unlock()
-        if !isCancelled { handler?(event) }
+        handler?(event)
     }
 }
 
@@ -308,7 +316,7 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
                 finish(.failure(GeminiClientError.cancelled))
                 return
             }
-            token.report(AdvisorProgressEvent(stage: .connecting))
+            token.report(.connecting(launchingBackend: false))
 
             switch request.configuration.provider {
             case .gemini:
@@ -804,7 +812,7 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
         }
         token.setCancelHandler { task.cancel() }
         task.resume()
-        token.report(AdvisorProgressEvent(stage: .waiting))
+        token.report(.sent)
     }
 
     // MARK: - Antigravity CLI ACP Transport (`agy acp`)
@@ -1393,6 +1401,9 @@ private final class AgyACPWorker: @unchecked Sendable {
         }
 
         let wasWarm = hasWarmProcess(for: agyPath)
+        if !wasWarm {
+            token.report(.connecting(launchingBackend: true))
+        }
         do {
             try ensureInitialized(agyPath: agyPath, timeout: min(20.0, max(3.0, remainingTime())), token: token)
         } catch {
@@ -1472,7 +1483,7 @@ private final class AgyACPWorker: @unchecked Sendable {
             return
         }
 
-        token.report(AdvisorProgressEvent(stage: .waiting))
+        token.report(.sent)
         do {
             let chunks = try runPromptSession(
                 sessionID: sid,
@@ -1810,11 +1821,11 @@ private final class AgyACPWorker: @unchecked Sendable {
            (activeSessionID == nil || (params["sessionId"] as? String) == activeSessionID || params["sessionId"] == nil) {
             if kind == "agent_thought_chunk" {
                 // Only a heartbeat for the loading bar: reasoning text is never kept or shown.
-                progress = AdvisorProgressEvent(stage: .thinking)
+                progress = .thought
             } else if kind == "agent_message_chunk", let textPart {
                 activeChunks.append(textPart)
                 activeCharacterCount += textPart.count
-                progress = AdvisorProgressEvent(stage: .receiving, receivedCharacters: activeCharacterCount)
+                progress = .answer(characters: activeCharacterCount)
             }
         }
         let progressToken = activeProgressToken

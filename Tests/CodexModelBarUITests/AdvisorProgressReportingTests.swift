@@ -51,31 +51,34 @@ final class AdvisorProgressReportingTests: XCTestCase {
         )
     }
 
-    func testTokenReplaysOnlyTheLatestProgressToALateSubscriber() {
+    func testTokenReplaysEveryEarlierEventToALateSubscriber() {
         let token = GeminiRequestToken()
         let recorder = ProgressRecorder()
-        token.report(AdvisorProgressEvent(stage: .connecting))
-        token.report(AdvisorProgressEvent(stage: .waiting))
+        token.report(.connecting(launchingBackend: false))
+        token.report(.connecting(launchingBackend: true))
+        token.report(.sent)
 
         token.setProgressHandler(recorder.record)
-        token.report(AdvisorProgressEvent(stage: .thinking))
+        token.report(.thought)
 
-        XCTAssertEqual(recorder.events.map(\.stage), [.waiting, .thinking])
+        XCTAssertEqual(recorder.events, [
+            .connecting(launchingBackend: false), .connecting(launchingBackend: true), .sent, .thought,
+        ])
     }
 
     func testCancelledTokenStopsReportingProgress() {
         let token = GeminiRequestToken()
         let recorder = ProgressRecorder()
         token.setProgressHandler(recorder.record)
-        token.report(AdvisorProgressEvent(stage: .connecting))
+        token.report(.connecting(launchingBackend: false))
 
         token.cancel()
-        token.report(AdvisorProgressEvent(stage: .waiting))
+        token.report(.sent)
 
-        XCTAssertEqual(recorder.events.map(\.stage), [.connecting])
+        XCTAssertEqual(recorder.events, [.connecting(launchingBackend: false)])
     }
 
-    func testAgyTransportReportsConnectingThinkingAndEveryAnswerChunk() throws {
+    func testAgyTransportReportsItsColdStartReasoningAndEveryAnswerChunk() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("advisor-progress-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -111,28 +114,38 @@ final class AdvisorProgressReportingTests: XCTestCase {
 
         let client = GeminiClient(credentialReader: { _ in nil }, agyPathProvider: { fakeAgy.path })
         defer { client.shutdown() }
-        let recorder = ProgressRecorder()
-        let finished = expectation(description: "agy completion")
-        var answer: String?
 
-        let token = client.complete(request(provider: .gemini, transport: .agyACP, endpoint: "")) { result in
-            answer = try? result.get().text
-            finished.fulfill()
+        func run() -> (answer: String?, events: [AdvisorProgressEvent]) {
+            let recorder = ProgressRecorder()
+            let finished = expectation(description: "agy completion")
+            var answer: String?
+            let token = client.complete(request(provider: .gemini, transport: .agyACP, endpoint: "")) { result in
+                answer = try? result.get().text
+                finished.fulfill()
+            }
+            token.setProgressHandler(recorder.record)
+            wait(for: [finished], timeout: 15)
+            return (answer, recorder.events)
         }
-        token.setProgressHandler(recorder.record)
-        wait(for: [finished], timeout: 15)
 
-        XCTAssertEqual(answer, #"{"a":1}"#, "Reasoning chunks must not leak into the answer")
-        XCTAssertEqual(recorder.events, [
-            AdvisorProgressEvent(stage: .connecting),
-            AdvisorProgressEvent(stage: .waiting),
-            AdvisorProgressEvent(stage: .thinking),
-            AdvisorProgressEvent(stage: .receiving, receivedCharacters: 5),
-            AdvisorProgressEvent(stage: .receiving, receivedCharacters: 7),
+        let cold = run()
+        XCTAssertEqual(cold.answer, #"{"a":1}"#, "reasoning chunks must not leak into the answer")
+        XCTAssertEqual(cold.events, [
+            .connecting(launchingBackend: false),
+            .connecting(launchingBackend: true),
+            .sent,
+            .thought,
+            .answer(characters: 5),
+            .answer(characters: 7),
+        ])
+
+        let warm = run()
+        XCTAssertEqual(warm.events, [
+            .connecting(launchingBackend: false), .sent, .thought, .answer(characters: 5), .answer(characters: 7),
         ])
     }
 
-    func testHTTPTransportReportsThatItIsWaitingForTheModel() {
+    func testHTTPTransportReportsWhenTheRequestIsSent() {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [SlowChatURLProtocol.self]
         let client = GeminiClient(session: URLSession(configuration: configuration), credentialReader: { _ in nil })
@@ -145,8 +158,6 @@ final class AdvisorProgressReportingTests: XCTestCase {
         token.setProgressHandler(recorder.record)
         wait(for: [finished], timeout: 10)
 
-        let stages = recorder.events.map(\.stage)
-        XCTAssertEqual(stages.last, .waiting)
-        XCTAssertEqual(stages, stages.sorted())
+        XCTAssertEqual(recorder.events, [.connecting(launchingBackend: false), .sent])
     }
 }

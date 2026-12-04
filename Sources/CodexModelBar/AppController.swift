@@ -827,12 +827,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         activeAdvisorWindowID = windowID
 
         let evalConfig = AdvisorPreferences.evaluationConfig
+        let run = AdvisorRunProgress(task: .recommendation, configuration: evalConfig, history: AdvisorPreferences.progressHistory())
         advisorPopover.setTheme(themeService.profile(for: host))
         barViews.forEach { $0.setBusyAdvisor(recommend: true, optimize: false) }
         advisorPopover.showRecommendationLoading(
             anchor: anchor,
             host: host,
-            modelName: "\(evalConfig.provider.shortName) · \(evalConfig.resolvedModelID)"
+            modelName: "\(evalConfig.provider.shortName) · \(evalConfig.resolvedModelID)",
+            progress: run
         )
 
         let bounds = windowBounds(for: windowID, host: host)
@@ -868,6 +870,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                     return
                 }
 
+                run.setPromptCharacters(snapshot.promptText.count)
                 let token = self.advisorService.recommendModel(
                     for: snapshot,
                     liveModels: hostModels,
@@ -878,6 +881,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                     self.barViews.forEach { $0.setBusyAdvisor(recommend: false, optimize: false) }
                     switch result {
                     case .success(let rec):
+                        self.finishProgress(of: run)
                         self.advisorPopover.finishLoading { [weak self] in
                             self?.advisorPopover.showRecommendationResult(rec, snapshot: snapshot, anchor: anchor)
                         }
@@ -894,7 +898,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                     }
                 }
                 self.inFlightAdvisorToken = token
-                self.advisorPopover.followProgress(of: token)
+                run.follow(token)
             }
         }
     }
@@ -912,12 +916,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         activeAdvisorWindowID = windowID
 
         let optConfig = AdvisorPreferences.optimizationConfig
+        let run = AdvisorRunProgress(task: .optimization, configuration: optConfig, history: AdvisorPreferences.progressHistory())
         advisorPopover.setTheme(themeService.profile(for: host))
         barViews.forEach { $0.setBusyAdvisor(recommend: false, optimize: true) }
         advisorPopover.showOptimizationLoading(
             anchor: anchor,
             host: host,
-            modelName: "\(optConfig.provider.shortName) · \(optConfig.resolvedModelID)"
+            modelName: "\(optConfig.provider.shortName) · \(optConfig.resolvedModelID)",
+            progress: run
         )
 
         let bounds = windowBounds(for: windowID, host: host)
@@ -953,6 +959,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                     return
                 }
 
+                run.setPromptCharacters(snapshot.promptText.count)
                 let token = self.advisorService.optimizePrompt(
                     for: snapshot,
                     configuration: optConfig
@@ -962,6 +969,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                     self.barViews.forEach { $0.setBusyAdvisor(recommend: false, optimize: false) }
                     switch result {
                     case .success(let optimized):
+                        self.finishProgress(of: run)
                         self.advisorPopover.finishLoading { [weak self] in
                             self?.advisorPopover.showOptimizationResult(optimized, snapshot: snapshot, anchor: anchor)
                         }
@@ -978,9 +986,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                     }
                 }
                 self.inFlightAdvisorToken = token
-                self.advisorPopover.followProgress(of: token)
+                run.follow(token)
             }
         }
+    }
+
+    /// Completes the bar and keeps the run's timings and character counts (never prompt text)
+    /// so the next request with the same settings is paced on measured durations.
+    private func finishProgress(of run: AdvisorRunProgress) {
+        run.complete()
+        guard let sample = run.sample else { return }
+        AdvisorPreferences.recordProgress(sample, for: run.key)
+        Log.info(String(
+            format: "advisor-progress setup-ms=%d cold=%@ think-ms=%d answer-ms=%d answer-chars=%d prompt-chars=%d",
+            Int(sample.setupSeconds * 1000), sample.launchedBackend ? "true" : "false",
+            Int(sample.thinkSeconds * 1000), Int(sample.answerSeconds * 1000),
+            sample.answerCharacters, sample.promptCharacters
+        ))
     }
 
     private func applyRecommendation(_ rec: ModelRecommendation, host: TargetHostApp, from windowID: CGWindowID?) {

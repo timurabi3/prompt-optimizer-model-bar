@@ -102,10 +102,6 @@ final class AdvisorPopoverCoordinator {
     var onReplaceDraft: ((String, PromptSnapshot, _ force: Bool, _ completion: @escaping (DesktopPromptBridge.DraftReplaceResult) -> Void) -> Void)?
     var onOpenSettings: (() -> Void)?
 
-    /// Typical request times on the default models. They only pace the loading bar.
-    private static let typicalRecommendationSeconds: TimeInterval = 10
-    private static let typicalOptimizationSeconds: TimeInterval = 25
-
     // Active panel control references for state updates
     private weak var containerView: ThemedPopoverContainerView?
     private weak var loadingBar: AdvisorLoadingBarView?
@@ -139,6 +135,7 @@ final class AdvisorPopoverCoordinator {
             panel.appearance = targetAppearance
         }
         containerView?.themeProfile = profile
+        loadingBar?.theme = profile
         let accent = HostThemePalette.accentColor(for: profile)
         (applyButton as? PrimaryPopoverButton)?.accentColor = accent
         (replaceButton as? PrimaryPopoverButton)?.accentColor = accent
@@ -165,20 +162,12 @@ final class AdvisorPopoverCoordinator {
 
     // MARK: - Loading Progress
 
-    /// Feeds a request into the bar on screen now; a later popover's bar never hears from it.
-    func followProgress(of token: GeminiRequestToken) {
-        token.setProgressHandler { [weak bar = loadingBar] event in
-            DispatchQueue.main.async { bar?.apply(event) }
-        }
-    }
-
     /// Shows the full bar for a moment before the result replaces it.
     func finishLoading(then present: @escaping () -> Void) {
-        guard let bar = loadingBar, let loadingPanel = panel, loadingPanel.isVisible else {
+        guard loadingBar != nil, let loadingPanel = panel, loadingPanel.isVisible else {
             present()
             return
         }
-        bar.finish()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             // Closed, cancelled or replaced while the bar was filling: the result is no longer wanted.
             guard let self, self.panel === loadingPanel else { return }
@@ -199,32 +188,31 @@ final class AdvisorPopoverCoordinator {
         message: String,
         anchor: NSView?,
         width: CGFloat,
-        typicalSeconds: TimeInterval
+        progress: AdvisorRunProgress
     ) {
+        let header = makeHeader(title: title, symbolName: symbolName, hostLabel: hostLabel)
         let label = makeLabel(message, size: 12, color: .labelColor)
         label.lineBreakMode = .byTruncatingMiddle
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let bar = AdvisorLoadingBarView(run: progress, theme: currentTheme)
+        let cancelBtn = makeButton(title: "Cancel", style: .secondary) { [weak self] in
+            self?.close()
+        }
+        let footer = NSStackView(views: [NSView(), cancelBtn])
+        footer.orientation = .horizontal
+
+        let stack = NSStackView(views: [header, label, bar, footer])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
         // Widen to show the model name in full, but only up to a point.
         let fittedWidth = min(max(width, ceil(label.intrinsicContentSize.width) + 32), 520)
+        let fittedHeight = ceil(stack.fittingSize.height) + 28
 
-        presentPanel(mode: mode, allowsKeyFocus: false, anchor: anchor, size: CGSize(width: fittedWidth, height: 177)) { root in
-            let header = makeHeader(title: title, symbolName: symbolName, hostLabel: hostLabel)
+        presentPanel(mode: mode, allowsKeyFocus: false, anchor: anchor, size: CGSize(width: fittedWidth, height: fittedHeight)) { root in
             self.statusLabel = label
-
-            let bar = AdvisorLoadingBarView(expectedSeconds: typicalSeconds)
             self.loadingBar = bar
-
-            let cancelBtn = makeButton(title: "Cancel", style: .secondary) { [weak self] in
-                self?.close()
-            }
-            let footer = NSStackView(views: [NSView(), cancelBtn])
-            footer.orientation = .horizontal
-
-            let stack = NSStackView(views: [header, label, bar, footer])
-            stack.orientation = .vertical
-            stack.alignment = .leading
-            stack.spacing = 12
-            stack.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(stack)
             NSLayoutConstraint.activate([
                 stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
@@ -241,7 +229,7 @@ final class AdvisorPopoverCoordinator {
 
     // MARK: - Recommendation Popover
 
-    func showRecommendationLoading(anchor: NSView?, host: TargetHostApp, modelName: String) {
+    func showRecommendationLoading(anchor: NSView?, host: TargetHostApp, modelName: String, progress: AdvisorRunProgress) {
         presentLoading(
             mode: .recommendation,
             title: "AI Model Recommendation",
@@ -250,7 +238,7 @@ final class AdvisorPopoverCoordinator {
             message: "Analyzing unsent prompt with \(modelName)…",
             anchor: anchor,
             width: 410,
-            typicalSeconds: Self.typicalRecommendationSeconds
+            progress: progress
         )
     }
 
@@ -391,7 +379,7 @@ final class AdvisorPopoverCoordinator {
 
     // MARK: - Optimization Popover
 
-    func showOptimizationLoading(anchor: NSView?, host: TargetHostApp, modelName: String) {
+    func showOptimizationLoading(anchor: NSView?, host: TargetHostApp, modelName: String, progress: AdvisorRunProgress) {
         presentLoading(
             mode: .optimization,
             title: "AI Prompt Optimizer",
@@ -400,7 +388,7 @@ final class AdvisorPopoverCoordinator {
             message: "Optimizing prompt with \(modelName)…",
             anchor: anchor,
             width: 430,
-            typicalSeconds: Self.typicalOptimizationSeconds
+            progress: progress
         )
     }
 
