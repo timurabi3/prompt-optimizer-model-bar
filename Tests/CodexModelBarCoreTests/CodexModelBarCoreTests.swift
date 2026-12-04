@@ -245,6 +245,48 @@ final class BarPlacementTests: XCTestCase {
         XCTAssertNil(BarPlacement.nearestClearFrame(to: dropped, in: display, avoiding: [display]) { _ in dropped.size })
     }
 
+    // Measured on 2026-12-04: a native full-screen Claude window covers the whole visible frame.
+    private let fullScreenDisplay = CGRect(x: 0, y: 46, width: 1512, height: 902)
+    private let fullScreenHost = CGRect(x: 0, y: 0, width: 1512, height: 949)
+
+    /// The two steps the app takes: remember where the user let go, then place the bar there.
+    private func placedAfterDrop(_ dropped: CGRect, on host: CGRect? = nil, avoiding: [CGRect] = []) -> CGRect? {
+        let host = host ?? fullScreenHost
+        let memory = BarPlacement.Offset(frame: dropped, relativeTo: host)
+        return BarPlacement.adjustedFrame(to: memory.frame(relativeTo: host), droppedOverHost: memory.isOverHost,
+                                          hostWindow: host, in: fullScreenDisplay, avoiding: avoiding) { _ in dropped.size }
+    }
+
+    func testBarDraggedOverAFullScreenHostStaysWhereItWasDropped() {
+        let dropped = CGRect(x: 300, y: 420, width: 887, height: 38)
+        XCTAssertEqual(placedAfterDrop(dropped), dropped)
+    }
+
+    func testBarDroppedOnAFullScreenHostsWindowButtonsMovesJustClearOfThem() {
+        XCTAssertEqual(placedAfterDrop(CGRect(x: 0, y: 910, width: 480, height: 38)),
+                       CGRect(x: 0, y: 873, width: 480, height: 38))
+    }
+
+    func testBarOverAFullScreenHostStaysClearOfOtherFloatingPanels() {
+        let panel = CGRect(x: 500, y: 400, width: 200, height: 120)
+        XCTAssertEqual(placedAfterDrop(CGRect(x: 450, y: 440, width: 480, height: 38), avoiding: [panel]),
+                       CGRect(x: 450, y: 362, width: 480, height: 38))
+    }
+
+    func testBarDroppedOnAWindowedHostStillSnapsBesideIt() throws {
+        let window = CGRect(x: 300, y: 300, width: 800, height: 500)
+        let result = try XCTUnwrap(placedAfterDrop(CGRect(x: 400, y: 500, width: 480, height: 38), on: window))
+        XCTAssertFalse(result.intersects(window))
+    }
+
+    func testBarLeftBesideItsHostGetsTheAutomaticSpotOnceTheHostFillsTheScreen() {
+        let windowed = CGRect(x: 300, y: 300, width: 800, height: 500)
+        let below = BarPlacement.Offset(frame: CGRect(x: 400, y: 240, width: 480, height: 38), relativeTo: windowed)
+        XCTAssertNil(BarPlacement.adjustedFrame(to: below.frame(relativeTo: fullScreenHost), droppedOverHost: below.isOverHost,
+                                                hostWindow: fullScreenHost, in: fullScreenDisplay, avoiding: []) { $0 },
+                     "it was never put on the app, so it must not land on the app's composer")
+    }
+
     func testCoverageNeedsMoreThanHalfTheWindowHidden() {
         let window = CGRect(x: 0, y: 0, width: 1000, height: 800)
         XCTAssertFalse(BarPlacement.isMostlyCovered(window, by: []))

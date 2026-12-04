@@ -70,10 +70,13 @@ public enum BarPlacement {
     public struct Offset {
         private let origin: CGPoint
         private let size: CGSize
+        /// Whether the user let go of the bar on top of the window rather than beside it.
+        public let isOverHost: Bool
 
         public init(frame: CGRect, relativeTo window: CGRect) {
             origin = CGPoint(x: frame.minX - window.midX, y: frame.minY - window.midY)
             size = frame.size
+            isOverHost = frame.intersects(window)
         }
 
         public func frame(relativeTo window: CGRect) -> CGRect {
@@ -105,6 +108,27 @@ public enum BarPlacement {
             }
         }
         return best?.frame
+    }
+
+    /// The strip holding a window's close, minimise and zoom buttons, which no bar should cover.
+    public static func windowControls(of window: CGRect) -> CGRect {
+        CGRect(x: window.minX, y: window.maxY - 38, width: min(100, window.width), height: 38)
+    }
+
+    /// Where a bar the user dragged goes: clear space beside its host when there is any. A host that
+    /// fills the screen (full screen, or zoomed) leaves none, so a bar dropped on it stays there, only
+    /// moved off the window buttons and other floating windows. Returns nil, meaning "use the automatic
+    /// spot", for a bar that was left beside its host and no longer has that space.
+    public static func adjustedFrame(to preferred: CGRect, droppedOverHost: Bool, hostWindow: CGRect,
+                                     in visibleFrame: CGRect, avoiding obstacles: [CGRect],
+                                     sizeToFit: (CGSize) -> CGSize) -> CGRect? {
+        if let beside = nearestClearFrame(to: preferred, in: visibleFrame, avoiding: [hostWindow] + obstacles,
+                                          sizeToFit: sizeToFit) {
+            return beside
+        }
+        guard droppedOverHost else { return nil }
+        return nearestClearFrame(to: preferred, in: visibleFrame,
+                                 avoiding: [windowControls(of: hostWindow)] + obstacles, sizeToFit: sizeToFit)
     }
 
     private static func clearRegions(in visibleFrame: CGRect, avoiding obstacles: [CGRect]) -> [CGRect] {

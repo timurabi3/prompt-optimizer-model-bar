@@ -165,8 +165,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         watcher.update(pid: snapshot.activeIsFrontmost ? snapshot.activePID : nil, host: host, models: hostModels)
 
         let shownWindows = snapshot.shouldShowToolbar ? snapshot.activeTaskWindows.filter { !$0.isMostlyCovered } : [] // A covered window's bar hides; it would otherwise float over the window hiding it (Ethan's multi-window default, Claude session 1b5d58ef).
-        if !snapshot.shouldShowToolbar && advisorPopover.isVisible {
+        if !snapshot.shouldShowToolbar {
             advisorPopover.hideWithoutCancelling()
+        } else if host == activeAdvisorHost {
+            advisorPopover.showAgainIfHidden() // The popover leaves with its app's toolbar and must come back with it, or a finished result is lost.
         }
         var shownWindowIDs = Set<CGWindowID>()
         var placedBarFrames: [CGRect] = [] // Frontmost windows place first, so two overlapping windows' bars cannot land on each other.
@@ -210,22 +212,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                 shownWindowIDs.insert(window.id)
                 continue
             }
-            if let preferred = bar.panel.preferredPlacement?.frame(relativeTo: window.frame) {
+            var userFrame: CGRect?
+            if let memory = bar.panel.preferredPlacement {
+                let preferred = memory.frame(relativeTo: window.frame)
                 let preferredScreen = screen(containing: preferred) ?? windowScreen
                 let preferredSize = bar.view.size(atWidth: preferred.width, minimumHeight: preferred.height)
                 let requested = CGRect(origin: preferred.origin, size: preferredSize)
-                if let clearFrame = BarPlacement.nearestClearFrame(
-                    to: requested, in: preferredScreen.visibleFrame, avoiding: [window.frame] + obstructingWindows,
+                userFrame = BarPlacement.adjustedFrame(
+                    to: requested, droppedOverHost: memory.isOverHost, hostWindow: window.frame,
+                    in: preferredScreen.visibleFrame, avoiding: obstructingWindows,
                     sizeToFit: { space in
                         bar.view.size(atWidth: min(requested.width, space.width),
                                       minimumHeight: min(requested.height, space.height))
                     }
-                ) {
-                    frame = clearFrame
-                }
+                )
             }
-            if frame.intersects(CGRect(x: window.frame.minX, y: window.frame.maxY - 38,
-                                       width: min(100, window.frame.width), height: 38)) {
+            if let userFrame {
+                frame = userFrame // Already clear of the window buttons; moving it again would undo the user's drop.
+            } else if frame.intersects(BarPlacement.windowControls(of: window.frame)) {
                 frame.origin.y = max(targetScreen.visibleFrame.minY, window.frame.minY + 8)
             }
             bar.view.availableWidth = frame.width
@@ -644,6 +648,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private func presentAccessibilityHelp(anchor: NSView?) {
         updateTrustStatus(prompt: true)
         let host = tracker.snapshot.activeHost
+        activeAdvisorHost = host
         advisorPopover.setTheme(themeService.profile(for: host))
         advisorPopover.showAccessibilityGuide(
             anchor: anchor,
@@ -827,6 +832,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         activeAdvisorWindowID = windowID
 
         let evalConfig = AdvisorPreferences.evaluationConfig
+        let ticket = advisorPopover.beginRequest()
         let run = AdvisorRunProgress(task: .recommendation, configuration: evalConfig, history: AdvisorPreferences.progressHistory())
         advisorPopover.setTheme(themeService.profile(for: host))
         barViews.forEach { $0.setBusyAdvisor(recommend: true, optimize: false) }
@@ -853,7 +859,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                 includeConversationImages: false
             )
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.advisorPopover.isCurrentRequest(ticket) else { return }
                 guard let snapshot, snapshot.hasNonEmptyPrompt else {
                     self.barViews.forEach { $0.setBusyAdvisor(recommend: false, optimize: false) }
                     let msg = snapshot == nil
@@ -876,7 +882,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                     liveModels: hostModels,
                     configuration: evalConfig
                 ) { [weak self] result in
-                    guard let self else { return }
+                    guard let self, self.advisorPopover.isCurrentRequest(ticket) else { return }
                     self.inFlightAdvisorToken = nil
                     self.barViews.forEach { $0.setBusyAdvisor(recommend: false, optimize: false) }
                     switch result {
@@ -916,6 +922,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         activeAdvisorWindowID = windowID
 
         let optConfig = AdvisorPreferences.optimizationConfig
+        let ticket = advisorPopover.beginRequest()
         let run = AdvisorRunProgress(task: .optimization, configuration: optConfig, history: AdvisorPreferences.progressHistory())
         advisorPopover.setTheme(themeService.profile(for: host))
         barViews.forEach { $0.setBusyAdvisor(recommend: false, optimize: true) }
@@ -942,7 +949,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                 includeConversationImages: includeContext
             )
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.advisorPopover.isCurrentRequest(ticket) else { return }
                 guard let snapshot, snapshot.hasNonEmptyPrompt else {
                     self.barViews.forEach { $0.setBusyAdvisor(recommend: false, optimize: false) }
                     let msg = snapshot == nil
@@ -964,7 +971,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                     for: snapshot,
                     configuration: optConfig
                 ) { [weak self] result in
-                    guard let self else { return }
+                    guard let self, self.advisorPopover.isCurrentRequest(ticket) else { return }
                     self.inFlightAdvisorToken = nil
                     self.barViews.forEach { $0.setBusyAdvisor(recommend: false, optimize: false) }
                     switch result {

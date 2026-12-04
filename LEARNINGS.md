@@ -1,5 +1,11 @@
 # Learnings
 
+## 2026-12-04: full screen leaves no space beside the window
+
+A dragged toolbar was only ever placed in clear space beside its host. A full-screen or zoomed window covers the whole visible frame, so no such space exists and the toolbar fell back to its automatic spot as soon as it was released. Every host shares that placement code. A toolbar dropped on its host now stays there when there is no room beside it, and still avoids the window buttons and other floating windows. A toolbar left beside the window goes back to the automatic spot, so entering full screen does not put it on top of the chat.
+
+The same review found two popover faults. Cancel and Close could not stop a request that was still reading the prompt, because there was no network request to cancel yet; each request now holds a ticket that Cancel, Close and a newer request retire. A popover hidden when its app lost focus was never shown again; it now returns with its app's toolbar.
+
 ## 1.2.89: use the existing Voice relay for all three speeds
 
 The Voice speed relay accepts the canonical names `standard`, `fast`, and `ultrafast`. Codex's config IDs are a separate concern owned by H Chat's defaults transaction. The bar checks the model catalogue for faster tiers and uses the exact native option without changing models. The receipt confirms the selected tier and indicator. A verify-only request does not choose a tier.

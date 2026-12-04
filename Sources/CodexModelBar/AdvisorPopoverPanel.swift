@@ -94,6 +94,8 @@ final class AdvisorPopoverCoordinator {
     private var currentOptimization: PromptOptimizationResult?
     private var currentSnapshot: PromptSnapshot?
     private var hasReplacedCurrentDraft = false
+    private var latestRequest = 0
+    private var isHiddenForHost = false
 
     // Shared UI callbacks wired by AppController
     var onCancelRequest: (() -> Void)?
@@ -149,6 +151,8 @@ final class AdvisorPopoverCoordinator {
     }
 
     func close() {
+        latestRequest += 1
+        isHiddenForHost = false
         onCancelRequest?()
         retireLoadingBar()
         panel?.orderOut(nil)
@@ -156,9 +160,30 @@ final class AdvisorPopoverCoordinator {
         activeMode = nil
     }
 
+    /// Puts the popover away while its app is not in front; `showAgainIfHidden` brings it back.
     func hideWithoutCancelling() {
-        panel?.orderOut(nil)
+        guard let panel, panel.isVisible else { return }
+        isHiddenForHost = true
+        panel.orderOut(nil)
     }
+
+    /// Brings back a popover hidden with its app, without taking keyboard focus.
+    func showAgainIfHidden() {
+        guard isHiddenForHost, let panel else { return }
+        isHiddenForHost = false
+        panel.orderFrontRegardless()
+    }
+
+    // MARK: - Requests
+
+    /// A request first reads the prompt on the Accessibility queue, when there is no network request
+    /// to cancel yet. Its ticket lets the caller drop it after Cancel, Close or a newer request.
+    func beginRequest() -> Int {
+        latestRequest += 1
+        return latestRequest
+    }
+
+    func isCurrentRequest(_ ticket: Int) -> Bool { ticket == latestRequest }
 
     // MARK: - Loading Progress
 
@@ -694,6 +719,7 @@ final class AdvisorPopoverCoordinator {
     ) {
         retireLoadingBar()
         panel?.orderOut(nil)
+        isHiddenForHost = false
         activeMode = mode
 
         let newPanel = AdvisorPopoverPanel(allowsKeyFocus: allowsKeyFocus)
