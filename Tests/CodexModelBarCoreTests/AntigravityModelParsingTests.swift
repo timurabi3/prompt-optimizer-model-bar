@@ -88,6 +88,33 @@ final class AntigravityModelParsingTests: XCTestCase {
             ),
             CurrentSelection(modelID: "ag-orchestrator-carbon", effort: "auto")
         )
+        // Standalone Antigravity Desktop 2.0 button descriptions
+        XCTAssertEqual(
+            AntigravityModelParsing.selection(
+                forButtonDescription: "Select model, current: Orchestrator Gemini 4 Neon High",
+                among: models
+            ),
+            CurrentSelection(modelID: "ag-orchestrator-neon", effort: "auto")
+        )
+        XCTAssertEqual(
+            AntigravityModelParsing.selection(
+                forButtonDescription: "Select model, current: Orchestrator Gemini 4 Carbon High",
+                among: models
+            ),
+            CurrentSelection(modelID: "ag-orchestrator-carbon", effort: "auto")
+        )
+        XCTAssertEqual(
+            AntigravityModelParsing.selection(
+                forButtonDescription: "Select model, current: Orchestrator Gemini 4 Argon Low",
+                among: models
+            ),
+            CurrentSelection(modelID: "ag-orchestrator-argon", effort: "auto")
+        )
+        XCTAssertTrue(TargetHostApp.antigravity.prefersEnhancedWebAccessibility)
+        XCTAssertFalse(TargetHostApp.antigravityIDE.prefersEnhancedWebAccessibility)
+        XCTAssertFalse(TargetHostApp.codex.prefersEnhancedWebAccessibility)
+        XCTAssertFalse(TargetHostApp.claudeDesktop.prefersEnhancedWebAccessibility)
+        XCTAssertFalse(TargetHostApp.zcode.prefersEnhancedWebAccessibility)
     }
 
     func testMenuItemMatchingStripsBadgesAndFormatsMenuLabels() throws {

@@ -91,9 +91,38 @@ public enum CodexAX {
 
     /// Asks a Chromium/Electron-style app to build its web AX tree. Screen readers do
     /// the same; failure is harmless (some builds expose the tree regardless).
-    public static func enableWebAccessibility(pid: pid_t) {
+    ///
+    /// Newer Electron builds (such as standalone Google Antigravity 2.0) ignore
+    /// `AXManualAccessibility` alone and only expose `AXWebArea` once
+    /// `AXEnhancedUserInterface` is toggled on (Chromium flips the attribute even
+    /// when returning `kAXErrorNotImplemented`).
+    public static func enableWebAccessibility(pid: pid_t, includeEnhancedUI: Bool = false) {
         let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        _ = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        if includeEnhancedUI {
+            _ = AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        }
+    }
+
+    /// Fast shallow probe checking whether a window currently exposes a Chromium `AXWebArea`.
+    public static func hasWebArea(in window: AXUIElement, limit: Int = 80) -> Bool {
+        first(in: window, limit: limit) { role($0) == "AXWebArea" } != nil
+    }
+
+    /// Enables web accessibility on `pid`, escalating to `AXEnhancedUserInterface` when
+    /// `preferEnhancedUI` is true or when `window` still exposes no `AXWebArea`.
+    /// Returns true if enhanced UI was requested.
+    @discardableResult
+    public static func enableWebAccessibilityIfNeeded(
+        pid: pid_t,
+        window: AXUIElement?,
+        preferEnhancedUI: Bool = false
+    ) -> Bool {
+        enableWebAccessibility(pid: pid, includeEnhancedUI: preferEnhancedUI)
+        if preferEnhancedUI { return true }
+        guard let window, !hasWebArea(in: window) else { return false }
+        enableWebAccessibility(pid: pid, includeEnhancedUI: true)
+        return true
     }
 
     /// The window the user is working in: focused window first, then main window.

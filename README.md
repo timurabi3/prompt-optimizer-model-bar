@@ -4,11 +4,11 @@
 
 # Prompt Optimizer & Model Recommender Bar
 
-**A native macOS floating toolbar for Claude Desktop, Antigravity IDE, and OpenAI Codex — with automatic Light/Dark host-adaptive themes, 1-click complexity-aware Model Recommendation, and 1-click Prompt Optimization.**
+**A native macOS floating toolbar for Claude Desktop, Antigravity IDE, Antigravity, zCode (GLM), and OpenAI Codex — with automatic Light/Dark host-adaptive themes, 1-click complexity-aware Model Recommendation, and 1-click Prompt Optimization.**
 
 [![macOS 13+](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)](https://github.com/timurabi3/prompt-optimizer-model-bar)
 [![Swift](https://img.shields.io/badge/Swift-AppKit%20Native-F05138?logo=swift&logoColor=white)](Package.swift)
-[![Hosts](https://img.shields.io/badge/Hosts-Claude%20%7C%20Antigravity%20%7C%20Codex-2563EB)](#supported-desktop-apps--models)
+[![Hosts](https://img.shields.io/badge/Hosts-Claude%20%7C%20Antigravity%20%7C%20zCode%20%7C%20Codex-2563EB)](#supported-desktop-apps--models)
 [![CI Check](https://github.com/timurabi3/prompt-optimizer-model-bar/actions/workflows/check.yml/badge.svg)](https://github.com/timurabi3/prompt-optimizer-model-bar/actions/workflows/check.yml)
 [![License](https://img.shields.io/badge/License-Apache%202.0%20%2B%20Commons%20Clause-4B5563)](LICENSE)
 
@@ -60,6 +60,8 @@ Drag any empty area of the toolbar to move it. The toolbar follows its host wind
 | **Automatic Light / Dark Theme** | Matches bright Claude Desktop (`#FFFFFF`, warm copper accent) and dark Antigravity IDE (`#1F1F1F`, sapphire accent) with **zero Screen Recording permission**. Right-click → **Appearance** to override anytime. |
 | **Recommend Model** | Evaluates your unsent draft's engineering complexity against live model capabilities, effort levels, and quota cost via a warm `agy acp` worker — and applies the winning pick back to your composer in one click. |
 | **Optimize Prompt** | Reads your draft, attached composer/chat images (multimodal vision), file chips, workspace/tab title, target model, and conversation history to rewrite shorthand prompts into specification-grade instructions — then swaps into the composer with **Apply** (plus 1-click **Restore Original**). |
+| **Per-App Prompt Bar Switches** | **Settings → Prompt Bar** turns the bar on or off for each app on its own: Codex, Claude, Antigravity IDE, Antigravity and zCode (GLM). A switched-off app is not watched at all. Open Codex Model Bar again (Finder, Spotlight) to get back to Settings if every bar is off. |
+| **Time-Left Counter** | While **Recommend Model** or **Optimize Prompt** runs, the progress bar's caption shows the percentage and an estimated time left (`64% · ~5s left`), built from how long earlier runs with the same model took on this Mac. |
 | **Native AppKit Speed & Privacy** | Pure macOS Swift floating bar following each desktop window at 30 Hz. Prompts and secrets never touch diagnostic logs; API keys stay strictly inside **macOS Keychain**. |
 
 ---
@@ -153,6 +155,8 @@ Auto-wraps cleanly into a compact frosted pill beside narrow sidebars (`Antigrav
 | :--- | :--- | :--- | :--- |
 | **Claude Desktop (`Code` tab)** | `Haiku 5.5` · `Sonnet 5.5` · `Opus 5.5` · `Fable 5.2` | Effort (`Low`..`Ultracode`) via native `Model:` popup | `~/Library/Application Support/Claude/config.json` + macOS appearance |
 | **Antigravity IDE** | `Hydrogen` · `Carbon` · `Neon` · `Orchestrator` · `Orchestrator Carbon` · `Sonnet 5.5` · `Opus 5.5` *(plus `Orchestrator Argon`, `GPT-OSS 120B` toggleable via menu)* | Popup menu + hover effort submenu (`Low`, `Medium`, `High`, `Extra High`, `Auto`) | `Antigravity IDE/User/globalStorage/state.vscdb` (`colorThemeData`) + `settings.json` |
+| **Antigravity** (`com.google.antigravity`, tracked apart from the IDE) | Same Antigravity catalog as the IDE | Same popup menu + effort submenu as the IDE | `Antigravity/User/globalStorage/state.vscdb` (then the IDE's) + macOS appearance |
+| **zCode (GLM)** (`dev.zcode.app`) | `GLM-5.4` · `GLM-5.3` · `GLM-5.3-Flash` *(plus `GLM-5.2` toggleable via menu)* | `Select model` popover + `Effort` slider (`Low`, `High`, `Max` for GLM-5.3 / Flash) | macOS appearance |
 | **OpenAI Codex Desktop** | Live workspace GPT models (`GPT-6-Luna`, `GPT-6.1 Terra`, `GPT-6.2-Sol`, `GPT-6.2-Astra`, …) | Reasoning slider (`keybindings.json`) + `Standard / Fast / Ultrafast` cycle | `~/.codex/config.toml` + macOS appearance |
 
 ---
@@ -175,7 +179,7 @@ Configure **Model Evaluation** (`Recommend Model`) and **Prompt Optimization** (
 
 ## Quick Start (Build from Source)
 
-Requirements: **macOS 13 or later**, **Xcode Command Line Tools** (`xcode-select --install`), and at least one supported host app (**Claude Desktop**, **Antigravity IDE**, or **OpenAI Codex**).
+Requirements: **macOS 13 or later**, **Xcode Command Line Tools** (`xcode-select --install`), and at least one supported host app (**Claude Desktop**, **Antigravity IDE**, **Antigravity**, **zCode**, or **OpenAI Codex**).
 
 ```sh
 git clone https://github.com/timurabi3/prompt-optimizer-model-bar.git

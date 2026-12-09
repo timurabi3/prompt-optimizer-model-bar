@@ -2,12 +2,15 @@ import Foundation
 
 /// Pure parsing and normalization helpers for Claude Desktop's Claude Code UI.
 public enum ClaudeModelParsing {
-    /// Parses the `Model: ...` popup button title observed in Claude Desktop.
-    /// Examples: `"Model: Sonnet 5.5 Extra"`, `"Model: Opus 5.5 High"`, `"Model: Haiku 5.5"`.
+    /// Parses the `Model: ...` / `Modell: ...` popup button title observed in Claude Desktop.
+    /// Examples: `"Model: Sonnet 5.5 Extra"`, `"Model: Opus 5.5 High"`, `"Modell: Opus 5.5 Hoch"`, `"Model: Haiku 5.5"`.
     public static func selection(forButtonTitle title: String, among models: [CodexModel]) -> CurrentSelection {
         var trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.lowercased().hasPrefix("model:") {
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("model:") {
             trimmed = String(trimmed.dropFirst("model:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if lower.hasPrefix("modell:") {
+            trimmed = String(trimmed.dropFirst("modell:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard !trimmed.isEmpty, let model = CurrentModelMatcher.model(forTitle: trimmed, among: models) else {
             return CurrentSelection(modelID: nil, effort: nil)
@@ -19,20 +22,20 @@ public enum ClaudeModelParsing {
         return CurrentSelection(modelID: model.id, effort: effort)
     }
 
-    /// Maps Claude Desktop UI effort labels (`Low`, `Medium`, `High`, `Extra`, `Max`, `Ultracode`) to canonical slugs.
+    /// Maps Claude Desktop UI effort labels (`Low`/`Niedrig`, `Medium`/`Mittel`, `High`/`Hoch`, `Extra`, `Max`, `Ultracode`) to canonical slugs.
     public static func canonicalEffort(fromClaudeLabel raw: String) -> String? {
         let norm = CurrentModelMatcher.normalize(raw)
         if norm.isEmpty { return nil }
         if norm.hasPrefix("extra") || norm == "xhigh" { return "xhigh" }
-        if norm.hasPrefix("low") { return "low" }
-        if norm.hasPrefix("medium") { return "medium" }
-        if norm.hasPrefix("high") { return "high" }
+        if norm.hasPrefix("low") || norm.hasPrefix("niedrig") || norm.hasPrefix("gering") { return "low" }
+        if norm.hasPrefix("medium") || norm.hasPrefix("mittel") { return "medium" }
+        if norm.hasPrefix("high") || norm.hasPrefix("hoch") { return "high" }
         if norm.hasPrefix("max") { return "max" }
         if norm.hasPrefix("ultra") { return "ultra" }
         return nil
     }
 
-    /// Maps a canonical effort slug (`xhigh`, `high`, etc.) to Claude Desktop's submenu item prefix.
+    /// Maps a canonical effort slug (`xhigh`, `high`, etc.) to Claude Desktop's English submenu item prefix.
     public static func claudeMenuLabel(forEffortSlug slug: String) -> String {
         switch slug.lowercased() {
         case "xhigh": return "Extra"
@@ -45,8 +48,21 @@ public enum ClaudeModelParsing {
         }
     }
 
+    /// Accepted English and German effort submenu labels for a canonical effort slug.
+    public static func claudeMenuLabels(forEffortSlug slug: String) -> [String] {
+        switch slug.lowercased() {
+        case "xhigh": return ["Extra", "Extra hoch"]
+        case "low": return ["Low", "Niedrig", "Gering"]
+        case "medium": return ["Medium", "Mittel"]
+        case "high": return ["High", "Hoch"]
+        case "max": return ["Max"]
+        case "ultra": return ["Ultracode"]
+        default: return [slug.capitalized]
+        }
+    }
+
     /// Normalizes text read from Electron/ProseMirror or Chromium AXTextArea elements.
-    /// Empty ProseMirror editors often expose `"\n"` as their `AXValue`.
+    /// Empty ProseMirror editors often expose `"\n"` or zero-width spaces as their `AXValue`.
     public static func cleanComposerText(value: String?, title: String, placeholder: String) -> String {
         guard let value else { return "" }
         var visible = ComposerText.visibleText(value: value, placeholder: placeholder)

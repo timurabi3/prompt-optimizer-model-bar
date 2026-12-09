@@ -42,22 +42,32 @@ public enum GeminiModelAliases {
         return base
     }
 
-    public static func migrateConfiguration(_ config: GeminiTaskConfiguration) -> (config: GeminiTaskConfiguration, didMigrate: Bool) {
-        if config.provider == .deepseek && ["deepseek-chat", "deepseek-reasoner"].contains(config.model.lowercased()) {
-            var updated = config
-            updated.model = "deepseek-flash"
-            return (updated, true)
-        }
-        guard config.provider == .gemini, isRetiredAntigravityModel(config.model) else {
-            return (config, false)
-        }
+    public static func migrateConfiguration(
+        _ config: GeminiTaskConfiguration,
+        isOptimization: Bool = false
+    ) -> (config: GeminiTaskConfiguration, didMigrate: Bool) {
         var updated = config
-        let (_, explicitEffort) = splitGeminiEffortSuffix(config.model)
-        updated.model = "gemini-4-hydrogen"
-        if let explicitEffort {
-            updated.reasoningLevel = explicitEffort
+        var didChange = false
+
+        if updated.provider == .deepseek && ["deepseek-chat", "deepseek-reasoner"].contains(updated.model.lowercased()) {
+            updated.model = "deepseek-flash"
+            didChange = true
+        } else if updated.provider == .gemini, isRetiredAntigravityModel(updated.model) {
+            let (_, explicitEffort) = splitGeminiEffortSuffix(updated.model)
+            updated.model = "gemini-4-hydrogen"
+            if let explicitEffort {
+                updated.reasoningLevel = explicitEffort
+            }
+            didChange = true
         }
-        return (updated, true)
+
+        let minRecommended = updated.recommendedMinimumTimeoutSeconds(isOptimization: isOptimization)
+        if updated.timeoutSeconds >= 30 && updated.timeoutSeconds < minRecommended {
+            updated.timeoutSeconds = minRecommended
+            didChange = true
+        }
+
+        return (updated, didChange)
     }
 }
 
@@ -368,6 +378,52 @@ public struct GeminiTaskConfiguration: Codable, Equatable, Hashable, Sendable {
     public var effectiveEndpointURL: String {
         let cleaned = endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
         return cleaned.isEmpty ? provider.defaultEndpoint : cleaned
+    }
+
+    /// Fixed deep-orchestration Gemini models ignore low/medium/high effort flags upstream.
+    public var isFixedReasoningModel: Bool {
+        provider == .gemini
+            && model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("gemini-pro-orchestrator")
+    }
+
+    /// True when the selected provider, model, or effort commonly thinks past 45 seconds.
+    public var isHeavyReasoningSelection: Bool {
+        if isFixedReasoningModel { return true }
+        let resolvedLower = resolvedModelID.lowercased()
+        if ["neon", "opus", "fable", "deepseek-v4", "deepseek-r1"].contains(where: { resolvedLower.contains($0) }) {
+            return true
+        }
+        if AdvisorProvider.supportsOpenAIReasoningEffort(modelID: resolvedModelID) {
+            return true
+        }
+        if provider == .ollama {
+            return true
+        }
+        return provider.supportsReasoningEffort && (reasoningLevel == .high || reasoningLevel == .xhigh)
+    }
+
+    /// Recommended minimum timeout floor based on task, model family, and reasoning depth.
+    public func recommendedMinimumTimeoutSeconds(isOptimization: Bool = false) -> Double {
+        if isFixedReasoningModel {
+            return isOptimization ? 180 : 120
+        }
+        if isHeavyReasoningSelection {
+            if reasoningLevel == .xhigh {
+                return isOptimization ? 180 : 120
+            }
+            return isOptimization ? 120 : 90
+        }
+        return isOptimization ? 120 : 45
+    }
+
+    /// Scales standard timeouts (>= 30s) up to the model floor and prompt size while preserving short test timeouts (< 30s).
+    public func effectiveTimeoutSeconds(promptCharacterCount: Int = 0, isOptimization: Bool = false) -> Double {
+        guard timeoutSeconds >= 30 else { return timeoutSeconds }
+        let base = max(timeoutSeconds, recommendedMinimumTimeoutSeconds(isOptimization: isOptimization))
+        let extra = promptCharacterCount > 8_000
+            ? min(120.0, Double(promptCharacterCount - 8_000) / 400.0)
+            : 0.0
+        return min(300.0, base + extra)
     }
 
     /// Evaluation uses Gemini 4 Hydrogen (Medium) for fast, calibrated complexity judgment and routing.

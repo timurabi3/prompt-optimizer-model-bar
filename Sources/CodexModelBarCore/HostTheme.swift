@@ -60,6 +60,16 @@ public enum HostThemeResolver {
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
+    /// Hosts without a readable theme file (zCode) follow the macOS appearance.
+    public static func resolveSystemTheme(host: TargetHostApp, systemIsDark: Bool) -> HostThemeProfile {
+        HostThemeProfile(
+            host: host,
+            mode: systemIsDark ? .dark : .light,
+            surfaceHex: systemIsDark ? "#191919" : "#FFFFFF",
+            source: "\(host.rawValue):system"
+        )
+    }
+
     /// Resolves Claude Desktop's active theme from `~/Library/Application Support/Claude/config.json`.
     public static func resolveClaudeTheme(configJSON: Data?, systemIsDark: Bool) -> HostThemeProfile {
         let fallbackMode: HostThemeMode = systemIsDark ? .dark : .light

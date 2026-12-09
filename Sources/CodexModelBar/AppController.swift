@@ -25,12 +25,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private let switcher = ModelSwitcher()
     private let claudeSwitcher = ClaudeDesktopModelSwitcher()
     private let antigravitySwitcher = AntigravityIDEModelSwitcher()
+    private let zcodeSwitcher = ZCodeModelSwitcher()
     private let reasoningSwitcher = ReasoningSwitcher()
     private let speedSwitcher = SpeedSwitcher()
     private let advisorService = AdvisorService()
     private let advisorPopover = AdvisorPopoverCoordinator()
     private let themeService = HostThemeService()
-    private lazy var settingsWindow = AdvisorSettingsWindowController()
+    private lazy var settingsWindow: AdvisorSettingsWindowController = {
+        let controller = AdvisorSettingsWindowController()
+        controller.onSettingsSaved = { [weak self] in self?.promptBarSettingsChanged() }
+        return controller
+    }()
     private lazy var voiceSpeedCommand = VoiceSpeedCommand { [weak self] request, reply in
         guard let self else { reply(VoiceSpeedReceipt(request, reason: "bar-unavailable")); return }
         self.selectVoiceSpeed(request, reply: reply)
@@ -43,6 +48,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private var allModels: [CodexModel] = []
     private var claudeModels: [CodexModel] = ModelKnowledgeBase.claudeDesktopCatalogModels()
     private var antigravityModels: [CodexModel] = ModelKnowledgeBase.antigravityCatalogModels(includeHidden: true)
+    private var zcodeModels: [CodexModel] = ModelKnowledgeBase.zcodeCatalogModels(includeHidden: true)
     private var inFlightAdvisorToken: GeminiRequestToken?
     private weak var activeAdvisorAnchor: NSView?
     private var activeAdvisorHost: TargetHostApp = .codex
@@ -64,7 +70,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         switch host {
         case .codex: return allModels
         case .claudeDesktop: return claudeModels
-        case .antigravityIDE: return antigravityModels
+        case .antigravityIDE, .antigravity: return antigravityModels
+        case .zcode: return zcodeModels
         }
     }
 
@@ -77,8 +84,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             return claudeModels.filter {
                 !$0.hidden && $0.id.lowercased().hasPrefix("claude-") && !hidden.contains($0.id)
             }
-        case .antigravityIDE:
+        case .antigravityIDE, .antigravity:
             return antigravityModels.filter { !$0.hidden && !hidden.contains($0.id) }
+        case .zcode:
+            return zcodeModels.filter { !$0.hidden && !hidden.contains($0.id) }
         }
     }
 
@@ -91,7 +100,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         AppSetup.start { [weak self] in self?.refreshModels(forceAppServer: true) }
         updater = AppUpdater(mayInstall: { [weak self] in
             guard let self else { return false }
-            return !self.switcher.isBusy && !self.claudeSwitcher.isBusy && !self.antigravitySwitcher.isBusy && !self.reasoningSwitcher.isBusy && !self.speedSwitcher.isBusy
+            return !self.switcher.isBusy && !self.claudeSwitcher.isBusy && !self.antigravitySwitcher.isBusy && !self.zcodeSwitcher.isBusy && !self.reasoningSwitcher.isBusy && !self.speedSwitcher.isBusy
         })
         updater?.start()
         // Instant startup from the cached list, then refresh from Codex itself.
@@ -133,6 +142,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             }
         }
         themeService.start()
+        tracker.isHostEnabled = { AdvisorPreferences.isPromptBarEnabled(for: $0) }
         tracker.onChange = { [weak self] snapshot in self?.layout(for: snapshot) }
         tracker.onStaleAXTrustDetected = { [weak self] host in
             self?.handleStaleAXTrust(for: host)
@@ -164,8 +174,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         advisorPopover.setTheme(theme)
         watcher.update(pid: snapshot.activeIsFrontmost ? snapshot.activePID : nil, host: host, models: hostModels)
 
-        let shownWindows = snapshot.shouldShowToolbar ? snapshot.activeTaskWindows.filter { !$0.isMostlyCovered } : [] // A covered window's bar hides; it would otherwise float over the window hiding it (Ethan's multi-window default, Claude session 1b5d58ef).
-        if !snapshot.shouldShowToolbar {
+        let showsToolbar = snapshot.shouldShowToolbar && AdvisorPreferences.isPromptBarEnabled(for: host) // A host whose prompt bar is switched off in Settings never gets a bar, even before the tracker catches up.
+        let shownWindows = showsToolbar ? snapshot.activeTaskWindows.filter { !$0.isMostlyCovered } : [] // A covered window's bar hides; it would otherwise float over the window hiding it (Ethan's multi-window default, Claude session 1b5d58ef).
+        if !showsToolbar {
             advisorPopover.hideWithoutCancelling()
         } else if host == activeAdvisorHost {
             advisorPopover.showAgainIfHidden() // The popover leaves with its app's toolbar and must come back with it, or a finished result is lost.
@@ -421,15 +432,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     }
 
     private func changeEffort(to effort: String, from windowID: CGWindowID) {
-        switch tracker.snapshot.activeHost {
-        case .claudeDesktop:
-            applyClaudeSelection(modelID: nil, effort: effort, from: windowID, completion: nil)
+        if applyNonCodexSelection(host: tracker.snapshot.activeHost, modelID: nil, effort: effort, from: windowID, completion: nil) {
             return
-        case .antigravityIDE:
-            applyAntigravitySelection(modelID: nil, effort: effort, from: windowID, completion: nil)
-            return
-        case .codex:
-            break
         }
         guard let modelID = bars[windowID]?.view.currentModelIdentifier else { return }
         changeEffort(.select(effort, modelID: modelID), from: windowID)
@@ -506,17 +510,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             updateTrustStatus(prompt: true)
             return
         }
-        if !enableUltrafast {
-            switch tracker.snapshot.activeHost {
-            case .claudeDesktop:
-                applyClaudeSelection(modelID: model.id, effort: nil, from: windowID, completion: nil)
-                return
-            case .antigravityIDE:
-                applyAntigravitySelection(modelID: model.id, effort: nil, from: windowID, completion: nil)
-                return
-            case .codex:
-                break
-            }
+        if !enableUltrafast,
+           applyNonCodexSelection(host: tracker.snapshot.activeHost, modelID: model.id, effort: nil, from: windowID, completion: nil) {
+            return
         }
         guard let codex = tracker.codexApp else { return }
         let bar = actingBar(for: windowID)
@@ -812,6 +808,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             list = tracker.snapshot.claudeTaskWindows
         case .antigravityIDE:
             list = tracker.snapshot.antigravityTaskWindows
+        case .antigravity, .zcode:
+            list = tracker.snapshot.additionalHosts[host]?.taskWindows ?? []
         }
         if let windowID, let exact = list.first(where: { $0.id == windowID }) {
             return exact.bounds
@@ -1019,12 +1017,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             return
         }
         switch host {
-        case .claudeDesktop:
-            applyClaudeSelection(modelID: rec.recommendedModelID, effort: rec.reasoningEffort, from: windowID) { [weak self] ok, msg in
-                self?.advisorPopover.markRecommendationApplied(success: ok, message: msg)
-            }
-        case .antigravityIDE:
-            applyAntigravitySelection(modelID: rec.recommendedModelID, effort: rec.reasoningEffort, from: windowID) { [weak self] ok, msg in
+        case .claudeDesktop, .antigravityIDE, .antigravity, .zcode:
+            _ = applyNonCodexSelection(host: host, modelID: rec.recommendedModelID, effort: rec.reasoningEffort, from: windowID) { [weak self] ok, msg in
                 self?.advisorPopover.markRecommendationApplied(success: ok, message: msg)
             }
         case .codex:
@@ -1199,7 +1193,29 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         }
     }
 
+    /// Routes a model/effort change to the host's own switcher. Returns false for Codex, which has its own keyboard-driven path.
+    private func applyNonCodexSelection(
+        host: TargetHostApp,
+        modelID: String?,
+        effort: String?,
+        from windowID: CGWindowID?,
+        completion: ((Bool, String?) -> Void)?
+    ) -> Bool {
+        switch host {
+        case .codex:
+            return false
+        case .claudeDesktop:
+            applyClaudeSelection(modelID: modelID, effort: effort, from: windowID, completion: completion)
+        case .antigravityIDE, .antigravity:
+            applyAntigravitySelection(host: host, modelID: modelID, effort: effort, from: windowID, completion: completion)
+        case .zcode:
+            applyZCodeSelection(modelID: modelID, effort: effort, from: windowID, completion: completion)
+        }
+        return true
+    }
+
     private func applyAntigravitySelection(
+        host: TargetHostApp,
         modelID: String?,
         effort: String?,
         from windowID: CGWindowID?,
@@ -1210,13 +1226,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             completion?(false, "Accessibility access required.")
             return
         }
-        guard let antigravity = tracker.antigravityApp else {
-            completion?(false, "Antigravity IDE is not running.")
+        guard let antigravity = tracker.runningApp(for: host) else {
+            completion?(false, "\(host.displayName) is not running.")
             return
         }
         let bar = beginHostSelection(modelID: modelID, effort: effort, from: windowID)
-        let bounds = windowBounds(for: windowID, host: .antigravityIDE)
+        let bounds = windowBounds(for: windowID, host: host)
         antigravitySwitcher.apply(
+            host: host,
             modelID: modelID,
             effort: effort,
             allModels: antigravityModels,
@@ -1232,6 +1249,73 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
             }
             self?.finishHostSelection(outcome, bar: bar, completion: completion)
         }
+    }
+
+    private func applyZCodeSelection(
+        modelID: String?,
+        effort: String?,
+        from windowID: CGWindowID?,
+        completion: ((Bool, String?) -> Void)?
+    ) {
+        guard AX.isTrusted else {
+            updateTrustStatus(prompt: true)
+            completion?(false, "Accessibility access required.")
+            return
+        }
+        guard let zcode = tracker.zcodeApp else {
+            completion?(false, "zCode is not running.")
+            return
+        }
+        let bar = beginHostSelection(modelID: modelID, effort: effort, from: windowID)
+        let bounds = windowBounds(for: windowID, host: .zcode)
+        zcodeSwitcher.apply(
+            modelID: modelID,
+            effort: effort,
+            allModels: zcodeModels,
+            zcodeApp: zcode,
+            windowBounds: bounds
+        ) { [weak self] result in
+            let outcome: HostSwitchOutcome
+            switch result {
+            case .switched(let selection): outcome = .switched(selection)
+            case .alreadyCurrent(let selection): outcome = .alreadyCurrent(selection)
+            case .cancelledForTyping: outcome = .cancelledForTyping
+            case .failed(let reason): outcome = .failed(reason)
+            }
+            self?.finishHostSelection(outcome, bar: bar, completion: completion)
+        }
+    }
+
+    // MARK: - Per-app prompt bar
+
+    /// Settings were saved: apply every app's prompt bar switch at once, hiding a switched-off bar and
+    /// bringing back the bars of apps that were switched on.
+    private func promptBarSettingsChanged() {
+        let settings = AdvisorPreferences.promptBarSettings
+        Log.info("prompt-bar-settings disabled=[\(settings.storedValue.joined(separator: ","))]")
+        for host in settings.disabledHosts {
+            for (id, bar) in bars where bar.host == host {
+                bar.panel.orderOut(nil)
+                bars[id] = nil
+            }
+            if activeAdvisorHost == host { advisorPopover.close() } // Not just hidden: a hidden popover returns with its app, and this app was switched off.
+        }
+        layout(for: tracker.snapshot)
+        tracker.fullScan()
+    }
+
+    var advisorPopoverForTesting: AdvisorPopoverCoordinator { advisorPopover }
+
+    /// The saved-settings path for a popover that belongs to `host`, without a running tracker.
+    func promptBarSettingsChangedForTesting(popoverHost host: TargetHostApp) {
+        activeAdvisorHost = host
+        promptBarSettingsChanged()
+    }
+
+    /// Opening the app again (Finder, Spotlight, `open`) shows Settings, the way back when every prompt bar is off.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        settingsWindow.show()
+        return true
     }
 
     @objc private func checkForUpdates() { updater?.checkForUpdates() }

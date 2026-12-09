@@ -23,7 +23,12 @@ enum HostThemePalette {
             return profile.mode == .dark
                 ? NSColor(srgbRed: 0.85, green: 0.47, blue: 0.34, alpha: 1.0) // #D97757
                 : NSColor(srgbRed: 0.79, green: 0.39, blue: 0.26, alpha: 1.0) // #C96442
-        case .antigravityIDE:
+        case .zcode:
+            // Z.ai violet accent for zCode's dark/light chrome.
+            return profile.mode == .dark
+                ? NSColor(srgbRed: 0.62, green: 0.55, blue: 1.00, alpha: 1.0) // #9E8CFF
+                : NSColor(srgbRed: 0.40, green: 0.30, blue: 0.88, alpha: 1.0) // #664DE0
+        case .antigravityIDE, .antigravity:
             // Crisp Gemini sapphire accent tailored to Antigravity IDE's Dark Modern / Light chrome.
             return profile.mode == .dark
                 ? NSColor(srgbRed: 0.36, green: 0.61, blue: 1.00, alpha: 1.0) // #5B9BFF

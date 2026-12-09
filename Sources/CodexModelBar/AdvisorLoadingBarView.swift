@@ -3,7 +3,7 @@ import CodexModelBarCore
 
 /// The advisor popovers' progress bar: a slim capsule in the host app's accent color with softly
 /// marching stripes, on a translucent track that lets the popover background show through, and a
-/// caption with the request's real stage, live counts, percent and elapsed time.
+/// caption with the request's real stage, live counts, percent and estimated time left.
 final class AdvisorLoadingBarView: NSView {
     private enum Metrics {
         static let barHeight: CGFloat = 8
@@ -26,6 +26,8 @@ final class AdvisorLoadingBarView: NSView {
     var fillColor: NSColor { HostThemePalette.accentColor(for: theme) }
     var trackColor: NSColor { HostThemePalette.hostBadgeFill(for: theme) }
     var trackRect: NSRect { NSRect(x: 0, y: 0, width: bounds.width, height: Metrics.barHeight) }
+    /// The right-hand caption: percent and estimated time left (`64% · ~5s left`).
+    var detailCaption: String { run.progress.detailText(at: AdvisorRunProgress.now()) }
 
     private let createdAt = AdvisorRunProgress.now()
     private var lastFrameAt = AdvisorRunProgress.now()
@@ -59,7 +61,7 @@ final class AdvisorLoadingBarView: NSView {
     override func accessibilityMinValue() -> Any? { NSNumber(value: 0) }
     override func accessibilityMaxValue() -> Any? { NSNumber(value: 100) }
     override func accessibilityValueDescription() -> String? {
-        "\(run.progress.stageText), \(run.progress.detailText(at: AdvisorRunProgress.now()))"
+        "\(run.progress.stageText), \(detailCaption)"
     }
 
     override func viewDidMoveToWindow() {
@@ -137,7 +139,7 @@ final class AdvisorLoadingBarView: NSView {
 
     private func drawCaption(top: CGFloat) {
         let progress = run.progress
-        let detail = NSAttributedString(string: progress.detailText(at: AdvisorRunProgress.now()), attributes: [
+        let detail = NSAttributedString(string: detailCaption, attributes: [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular),
             .foregroundColor: HostThemePalette.tertiaryLabelColor(for: theme),
         ])

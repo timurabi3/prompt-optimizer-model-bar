@@ -14,4 +14,40 @@ final class ComposerCleanupTests: XCTestCase {
         XCTAssertEqual(ComposerText.cleanupState("opus", before: "draft", after: "draftopus"), .remaining)
         XCTAssertEqual(ComposerText.cleanupState("opus", before: "draft", after: "draft opus edited"), .unverified)
     }
+
+    func testMatchesReplacedDraftToleratesRichTextEditorWhitespaceQuirks() {
+        let expected = "Fix text capture.\n\n1. Check AXEnhancedUserInterface\n2. Verify zCode  "
+        let proseMirrorReadback = "\u{200B}Fix text capture.\r\n1. Check\u{00A0}AXEnhancedUserInterface\n2. Verify zCode\n"
+        XCTAssertTrue(ComposerText.matchesReplacedDraft(live: proseMirrorReadback, expected: expected))
+
+        let truncatedReadback = "Fix text capture.\n1. Check AXEnhancedUserInterface"
+        XCTAssertFalse(ComposerText.matchesReplacedDraft(live: truncatedReadback, expected: expected))
+        XCTAssertFalse(ComposerText.matchesReplacedDraft(live: "", expected: expected))
+        XCTAssertTrue(ComposerText.matchesReplacedDraft(live: "\u{200B}\n  ", expected: ""))
+    }
+
+    func testCleanComposerTextStripsZeroWidthPlaceholders() {
+        XCTAssertEqual(ClaudeModelParsing.cleanComposerText(value: "\u{200B}\n", title: "Prompt", placeholder: "Tippe / für Befehle"), "")
+        XCTAssertEqual(ClaudeModelParsing.cleanComposerText(value: "\u{FEFF}Tippe / für Befehle", title: "Prompt", placeholder: "Tippe / für Befehle"), "")
+        XCTAssertEqual(ClaudeModelParsing.cleanComposerText(value: "Real prompt", title: "Prompt", placeholder: "Tippe / für Befehle"), "Real prompt")
+    }
+
+    func testGermanClaudeDesktopModelAndEffortParsing() {
+        let models = ModelKnowledgeBase.claudeDesktopCatalogModels(overrideURL: nil)
+        let opusHoch = ClaudeModelParsing.selection(forButtonTitle: "Modell: Opus 5.5 Hoch", among: models)
+        XCTAssertEqual(opusHoch.modelID, "claude-opus-5-5")
+        XCTAssertEqual(opusHoch.effort, "high")
+
+        let sonnetMittel = ClaudeModelParsing.selection(forButtonTitle: "Modell: Sonnet 5.5 Mittel", among: models)
+        XCTAssertEqual(sonnetMittel.modelID, "claude-sonnet-5-5")
+        XCTAssertEqual(sonnetMittel.effort, "medium")
+
+        let haikuNiedrig = ClaudeModelParsing.selection(forButtonTitle: "Modell: Haiku 5.5 Niedrig", among: models)
+        XCTAssertEqual(haikuNiedrig.modelID, "claude-haiku-5-5")
+        XCTAssertEqual(haikuNiedrig.effort, "low")
+
+        XCTAssertTrue(ClaudeModelParsing.claudeMenuLabels(forEffortSlug: "high").contains("Hoch"))
+        XCTAssertTrue(ClaudeModelParsing.claudeMenuLabels(forEffortSlug: "medium").contains("Mittel"))
+        XCTAssertTrue(ClaudeModelParsing.claudeMenuLabels(forEffortSlug: "low").contains("Niedrig"))
+    }
 }

@@ -76,7 +76,7 @@ public struct ModelProfile: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Maintained November 2026 model database covering Codex, Claude Desktop, and Antigravity IDE coding models.
+/// Maintained December 2026 model database covering Codex, Claude Desktop, Antigravity (IDE and app), and zCode GLM coding models.
 public enum ModelKnowledgeBase {
     public static let claudeDesktopModelOrder = [
         "claude-haiku-5-5",
@@ -93,6 +93,13 @@ public enum ModelKnowledgeBase {
         "ag-orchestrator-carbon",
         "ag-claude-sonnet-5-5",
         "ag-claude-opus-5-5",
+    ]
+
+    public static let zcodeModelOrder = [
+        "zcode-glm-5-4",
+        "zcode-glm-5-3",
+        "zcode-glm-5-3-flash",
+        "zcode-glm-5-2",
     ]
 
     public static let builtInProfiles: [ModelProfile] = [
@@ -586,7 +593,7 @@ public enum ModelKnowledgeBase {
         ModelProfile(
             id: "ag-orchestrator-neon",
             displayName: "Orchestrator",
-            aliases: ["ag-orchestrator-neon", "Orchestrator (Neon)", "Orchestrator Neon", "gemini-pro-orchestrator-neon", "Orchestrator"],
+            aliases: ["ag-orchestrator-neon", "Orchestrator (Neon)", "Orchestrator Neon", "Orchestrator Gemini 4 Neon", "gemini-pro-orchestrator-neon", "Orchestrator"],
             hostApps: [.antigravityIDE],
             tier: .flagship,
             legacy: false,
@@ -686,7 +693,7 @@ public enum ModelKnowledgeBase {
         ModelProfile(
             id: "ag-orchestrator-carbon",
             displayName: "Orchestrator Carbon",
-            aliases: ["ag-orchestrator-carbon", "Orchestrator (Carbon)", "Orchestrator Carbon", "gemini-pro-orchestrator"],
+            aliases: ["ag-orchestrator-carbon", "Orchestrator (Carbon)", "Orchestrator Carbon", "Orchestrator Gemini 4 Carbon", "gemini-pro-orchestrator"],
             hostApps: [.antigravityIDE],
             tier: .workhorse,
             legacy: false,
@@ -703,7 +710,7 @@ public enum ModelKnowledgeBase {
         ModelProfile(
             id: "ag-orchestrator-argon",
             displayName: "Orchestrator Argon",
-            aliases: ["ag-orchestrator-argon", "Orchestrator (Argon)", "Orchestrator Argon", "gemini-pro-orchestrator-argon"],
+            aliases: ["ag-orchestrator-argon", "Orchestrator (Argon)", "Orchestrator Argon", "Orchestrator Gemini 4 Argon", "gemini-pro-orchestrator-argon"],
             hostApps: [.antigravityIDE],
             tier: .efficient,
             legacy: true,
@@ -734,6 +741,100 @@ public enum ModelKnowledgeBase {
             weaknesses: ["Fixed Medium effort; trails Sonnet 5.5 and Carbon"],
             bestFor: "Alternative coding tasks when testing open-weight behavior"
         ),
+
+        // MARK: - zCode (GLM) Models — picker entries observed in zCode 4.1.2 (`Select model` popover + `Effort` slider)
+        ModelProfile(
+            id: "zcode-glm-5-4",
+            displayName: "GLM-5.4",
+            aliases: ["zcode-glm-5-4", "GLM-5.4", "GLM 5.4", "glm-5.4"],
+            hostApps: [.zcode],
+            tier: .flagship,
+            legacy: false,
+            supportedEfforts: ["low", "high", "max"],
+            defaultEffort: "high",
+            contextWindow: 1_000_000,
+            relativeUsageCost: 1.5,
+            referencePricing: "Z.ai Coding Plan flagship quota (highest GLM burn rate)",
+            benchmarks: [
+                "Positioning": "Newest and strongest GLM coding model in zCode",
+                "Input": "Text and vision",
+            ],
+            strengths: [
+                "Best GLM reasoning for multi-file refactors, debugging, and architecture work",
+                "Accepts image input",
+            ],
+            weaknesses: [
+                "Highest quota burn of the GLM models; overkill for trivial edits",
+            ],
+            bestFor: "Hard multi-file engineering, deep debugging, design decisions"
+        ),
+        ModelProfile(
+            id: "zcode-glm-5-3",
+            displayName: "GLM-5.3",
+            aliases: ["zcode-glm-5-3", "GLM-5.3", "GLM 5.3", "glm-5.3"],
+            hostApps: [.zcode],
+            tier: .workhorse,
+            legacy: false,
+            supportedEfforts: ["low", "high", "max"],
+            defaultEffort: "high",
+            contextWindow: 1_000_000,
+            relativeUsageCost: 1.0,
+            referencePricing: "Z.ai Coding Plan standard quota (baseline)",
+            benchmarks: [
+                "Positioning": "Everyday GLM coding workhorse",
+                "Input": "Text",
+            ],
+            strengths: [
+                "Reliable for typical feature work, bug fixes, and test writing",
+                "1M token context window",
+            ],
+            weaknesses: [
+                "Below GLM-5.4 on the hardest reasoning tasks",
+            ],
+            bestFor: "Typical implementation, bug fixes, tests, moderate refactors"
+        ),
+        ModelProfile(
+            id: "zcode-glm-5-3-flash",
+            displayName: "GLM-5.3-Flash",
+            aliases: ["zcode-glm-5-3-flash", "GLM-5.3-Flash", "GLM 5.3 Flash", "glm-5.3-flash"],
+            hostApps: [.zcode],
+            tier: .budget,
+            legacy: false,
+            supportedEfforts: ["low", "high", "max"],
+            defaultEffort: "high",
+            contextWindow: 1_000_000,
+            relativeUsageCost: 0.2,
+            referencePricing: "Z.ai Coding Plan low quota (about a fifth of GLM-5.3)",
+            benchmarks: [
+                "Positioning": "Fast, cheap GLM tier",
+                "Input": "Text and vision",
+            ],
+            strengths: [
+                "Lowest quota burn and fastest responses",
+                "Accepts image input",
+            ],
+            weaknesses: [
+                "Less reliable on subtle multi-file or concurrency problems",
+            ],
+            bestFor: "Small localized edits, renames, scripts, boilerplate, quick questions"
+        ),
+        ModelProfile(
+            id: "zcode-glm-5-2",
+            displayName: "GLM-5.2",
+            aliases: ["zcode-glm-5-2", "GLM-5.2", "GLM 5.2", "glm-5.2"],
+            hostApps: [.zcode],
+            tier: .workhorse,
+            legacy: true,
+            supportedEfforts: ["high", "max"],
+            defaultEffort: "high",
+            contextWindow: 1_000_000,
+            relativeUsageCost: 0.9,
+            referencePricing: "Previous-generation GLM (superseded by GLM-5.3)",
+            benchmarks: [:],
+            strengths: ["Previous-generation GLM coding model"],
+            weaknesses: ["Superseded by GLM-5.3"],
+            bestFor: "Legacy session recognition only (prefer GLM-5.3)"
+        ),
     ]
 
     public struct ModelDatabaseDocument: Codable, Equatable, Sendable {
@@ -746,7 +847,7 @@ public enum ModelKnowledgeBase {
         }
     }
 
-    public static let currentSchemaVersion = 4
+    public static let currentSchemaVersion = 5
 
     public static var defaultOverrideURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -824,7 +925,20 @@ public enum ModelKnowledgeBase {
             .map { $0.asCodexModel() }
     }
 
-    /// Returns the built-in Antigravity IDE `CodexModel` catalog in picker order.
+    /// Returns the zCode GLM `CodexModel` catalog in picker order.
+    public static func zcodeCatalogModels(
+        overrideURL: URL? = defaultOverrideURL,
+        includeHidden: Bool = false
+    ) -> [CodexModel] {
+        let profiles = loadProfiles(overrideURL: overrideURL)
+            .filter { $0.hostApps.contains(.zcode) && (includeHidden || !$0.legacy) }
+        let orderMap = Dictionary(uniqueKeysWithValues: zcodeModelOrder.enumerated().map { ($1, $0) })
+        return profiles
+            .sorted { (orderMap[$0.id] ?? Int.max) < (orderMap[$1.id] ?? Int.max) }
+            .map { $0.asCodexModel() }
+    }
+
+    /// Returns the built-in Antigravity `CodexModel` catalog (shared by Antigravity IDE and Antigravity) in picker order.
     public static func antigravityCatalogModels(
         overrideURL: URL? = defaultOverrideURL,
         includeHidden: Bool = false
@@ -845,7 +959,7 @@ public enum ModelKnowledgeBase {
         overrideURL: URL? = defaultOverrideURL
     ) -> [ModelProfile] {
         let allProfiles = loadProfiles(overrideURL: overrideURL)
-        let hostProfiles = allProfiles.filter { $0.hostApps.contains(host) }
+        let hostProfiles = allProfiles.filter { $0.hostApps.contains(host.catalogHost) }
         let selectableLive = liveModels.filter { !$0.hidden && $0.id != "codex-auto-review" }
 
         if selectableLive.isEmpty {

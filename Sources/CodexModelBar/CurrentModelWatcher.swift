@@ -157,10 +157,11 @@ final class CurrentModelWatcher {
                 windowBounds = read.windowBounds
             } else {
                 if self.enabledWebAXForPID != pid {
-                    AX.enableWebAccessibility(pid: pid)
+                    AX.enableWebAccessibility(pid: pid, includeEnhancedUI: host.prefersEnhancedWebAccessibility)
                     self.enabledWebAXForPID = pid
                 }
                 if let window = AX.focusedWindow(pid: pid) {
+                    _ = AX.enableWebAccessibilityIfNeeded(pid: pid, window: window, preferEnhancedUI: host.prefersEnhancedWebAccessibility)
                     windowBounds = CodexWindowTracker.axFrame(window) // Read beside the selection, so a reading still reaches the right bar if focus moves before it is delivered.
                     switch host {
                     case .codex:
@@ -191,8 +192,11 @@ final class CurrentModelWatcher {
                         } else {
                             selection = nil
                         }
-                    case .antigravityIDE:
-                        let read = AntigravityIDEUI.readSelection(in: window, models: models)
+                    case .antigravityIDE, .antigravity:
+                        let read = AntigravityIDEUI.readSelection(in: window, host: host, models: models)
+                        selection = CurrentSelection(modelID: read.modelID, effort: read.effort)
+                    case .zcode:
+                        let read = ZCodeUI.readSelection(in: window, models: models)
                         selection = CurrentSelection(modelID: read.modelID, effort: read.effort)
                     }
                 } else {

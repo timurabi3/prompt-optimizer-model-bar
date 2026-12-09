@@ -85,15 +85,19 @@ public struct AdvisorProgressPriors: Equatable, Sendable {
     /// Rounded from Gemini 4 Hydrogen runs through Antigravity CLI; one real run replaces them.
     public static func typical(for task: AdvisorTask, configuration: GeminiTaskConfiguration) -> AdvisorProgressPriors {
         let thinkSeconds: Double
-        switch (task, configuration.reasoningLevel) {
-        case (.recommendation, .low): thinkSeconds = 4
-        case (.recommendation, .medium): thinkSeconds = 7
-        case (.recommendation, .high): thinkSeconds = 11
-        case (.recommendation, .xhigh): thinkSeconds = 16
-        case (.optimization, .low): thinkSeconds = 6
-        case (.optimization, .medium): thinkSeconds = 10
-        case (.optimization, .high): thinkSeconds = 15
-        case (.optimization, .xhigh): thinkSeconds = 22
+        if configuration.isFixedReasoningModel {
+            thinkSeconds = task == .recommendation ? 45 : 60
+        } else {
+            switch (task, configuration.reasoningLevel) {
+            case (.recommendation, .low): thinkSeconds = 4
+            case (.recommendation, .medium): thinkSeconds = 7
+            case (.recommendation, .high): thinkSeconds = 11
+            case (.recommendation, .xhigh): thinkSeconds = 16
+            case (.optimization, .low): thinkSeconds = 6
+            case (.optimization, .medium): thinkSeconds = 10
+            case (.optimization, .high): thinkSeconds = 15
+            case (.optimization, .xhigh): thinkSeconds = 22
+            }
         }
         let streams = configuration.provider == .gemini
             && (configuration.transport == .agyACP || configuration.transport == .auto)
@@ -227,8 +231,65 @@ public struct AdvisorProgress: Equatable, Sendable {
         }
     }
 
+    /// Seconds since the request started; frozen once it completes.
+    public func elapsedSeconds(at now: TimeInterval) -> Double {
+        max(0, (completedAt ?? now) - startedAt)
+    }
+
+    /// Right-hand caption: percent and the estimated time left (`64% · ~5s left`); the total time once done.
     public func detailText(at now: TimeInterval) -> String {
-        "\(percent)% · \(max(0, Int((completedAt ?? now) - startedAt)))s"
+        guard let remaining = remainingSeconds(at: now) else {
+            return "\(percent)% · done in \(Int(elapsedSeconds(at: now)))s"
+        }
+        return "\(percent)% · \(Self.remainingText(remaining))"
+    }
+
+    /// Estimated seconds until the answer is in; nil once done. Built from the same plan as the bar: the
+    /// rest of the current part, then every part after it. A part that runs past its plan is estimated
+    /// to need a little more than a second, growing slowly with the overrun, so the countdown never
+    /// reaches zero before the request really ends.
+    public func remainingSeconds(at now: TimeInterval) -> Double? {
+        guard stage != .done else { return nil }
+        let parts = partDurations
+        switch stage {
+        case .readingPrompt, .connecting, .startingUp:
+            return Self.partRemaining(planned: parts.setup, elapsed: now - startedAt) + parts.think + parts.answer
+        case .waiting, .thinking:
+            return Self.partRemaining(planned: parts.think, elapsed: now - (sentAt ?? now)) + parts.answer
+        case .writing:
+            let share = Double(answerCharacters) / Double(max(1, plan.answerCharacters))
+            if share < 1 {
+                return max(Self.minimumRemainingSeconds, parts.answer * (1 - share))
+            }
+            return Self.partRemaining(planned: parts.answer, elapsed: now - (firstAnswerAt ?? now), overrunOnly: true)
+        case .done:
+            return nil
+        }
+    }
+
+    static let minimumRemainingSeconds = 1.0
+
+    static func partRemaining(planned: Double, elapsed: Double, overrunOnly: Bool = false) -> Double {
+        let elapsed = max(0, elapsed)
+        if !overrunOnly, elapsed < planned {
+            return max(minimumRemainingSeconds, planned - elapsed)
+        }
+        return minimumRemainingSeconds + 0.25 * max(0, elapsed - planned)
+    }
+
+    /// `~5s left`, `~1m 05s left`.
+    public static func remainingText(_ seconds: Double) -> String {
+        let whole = max(1, Int(seconds.rounded(.up)))
+        if whole < 60 { return "~\(whole)s left" }
+        return String(format: "~%dm %02ds left", whole / 60, whole % 60)
+    }
+
+    private var partDurations: (setup: Double, think: Double, answer: Double) {
+        let setup = max(0.05, launchedBackend ? max(plan.coldSetupSeconds, plan.setupSeconds) : plan.setupSeconds)
+        let think = max(0.05, plan.thinkSeconds)
+        // Keep a sliver for the answer even when it is expected in one piece.
+        let answer = max(plan.answerSeconds, 0.03 * (setup + think))
+        return (setup, think, answer)
     }
 
     public mutating func replan(_ plan: AdvisorProgressPlan) {
@@ -291,10 +352,7 @@ public struct AdvisorProgress: Equatable, Sendable {
     }
 
     private func estimatedFraction(at now: TimeInterval) -> Double {
-        let setup = max(0.05, launchedBackend ? max(plan.coldSetupSeconds, plan.setupSeconds) : plan.setupSeconds)
-        let think = max(0.05, plan.thinkSeconds)
-        // Keep a sliver for the answer even when it is expected in one piece.
-        let answer = max(plan.answerSeconds, 0.03 * (setup + think))
+        let (setup, think, answer) = partDurations
         let total = setup + think + answer
         let setupEnd = setup / total
         let thinkEnd = (setup + think) / total

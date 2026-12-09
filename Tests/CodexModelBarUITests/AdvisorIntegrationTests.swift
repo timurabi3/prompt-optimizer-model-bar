@@ -400,7 +400,15 @@ final class AdvisorIntegrationTests: XCTestCase {
         let agSnap = PromptSnapshot(host: .antigravityIDE, promptText: "Change port", currentModelID: "ag-orchestrator-neon", currentEffort: "auto")
         coordinator.showOptimizationResult(opt, snapshot: agSnap, anchor: nil)
         XCTAssertEqual(coordinator.activeMode, .optimization)
-        XCTAssertEqual(coordinator.primaryActionButtonTitleForTesting, "Apply to Antigravity")
+        XCTAssertEqual(coordinator.primaryActionButtonTitleForTesting, "Apply to Antigravity IDE")
+
+        let appSnap = PromptSnapshot(host: .antigravity, promptText: "Change port")
+        coordinator.showOptimizationResult(opt, snapshot: appSnap, anchor: nil)
+        XCTAssertEqual(coordinator.primaryActionButtonTitleForTesting, "Apply to Antigravity", "the standalone app keeps the plain name")
+
+        let zcodeSnap = PromptSnapshot(host: .zcode, promptText: "Change port")
+        coordinator.showOptimizationResult(opt, snapshot: zcodeSnap, anchor: nil)
+        XCTAssertEqual(coordinator.primaryActionButtonTitleForTesting, "Apply to zCode")
 
         coordinator.close()
         XCTAssertFalse(coordinator.isVisible)

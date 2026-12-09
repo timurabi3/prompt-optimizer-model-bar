@@ -34,7 +34,7 @@ enum ClaudeDesktopUI {
             let title = AX.title(node)
 
             // Skip deep transcript trees while checking active workspace mode.
-            if role == "AXGroup" && title == "Chat messages" {
+            if role == "AXGroup" && (title == "Chat messages" || title == "Chat-Nachrichten") {
                 continue
             }
 
@@ -59,7 +59,8 @@ enum ClaudeDesktopUI {
 
             if role == kAXPopUpButtonRole as String {
                 let desc = AX.string(node, kAXDescriptionAttribute)
-                if title.hasPrefix("Model:") || desc.hasPrefix("Model:") {
+                if title.hasPrefix("Model:") || desc.hasPrefix("Model:")
+                    || title.hasPrefix("Modell:") || desc.hasPrefix("Modell:") {
                     hasModelButton = true
                 } else {
                     let combined = title + " " + desc
@@ -73,7 +74,8 @@ enum ClaudeDesktopUI {
             if role == kAXTextAreaRole as String {
                 let ph = AX.string(node, "AXPlaceholderValue")
                 let classes = (AX.attribute(node, "AXDOMClassList") as [String]?) ?? []
-                if title == "Prompt" || ph.contains("Type /") || classes.contains("ProseMirror") || classes.contains("tiptap") {
+                if title == "Prompt" || ph.contains("Type /") || ph.contains("Tippe /")
+                    || classes.contains("ProseMirror") || classes.contains("tiptap") {
                     hasPromptComposer = true
                 }
             }
@@ -160,7 +162,7 @@ enum ClaudeDesktopUI {
 
             // Skip sidebar and message transcript history for fast composer discovery.
             if subrole == "AXLandmarkComplementary" { continue }
-            if role == "AXGroup" && title == "Chat messages" { continue }
+            if role == "AXGroup" && (title == "Chat messages" || title == "Chat-Nachrichten") { continue }
 
             if role == kAXButtonRole as String, located.sessionTitle == nil,
                title.hasSuffix(", rename session") {
@@ -170,17 +172,25 @@ enum ClaudeDesktopUI {
 
             if role == kAXPopUpButtonRole as String {
                 let desc = AX.string(node, kAXDescriptionAttribute)
-                if title.hasPrefix("Model:") || desc.hasPrefix("Model:") {
+                let combined = title + " " + desc
+                if title.hasPrefix("Model:") || desc.hasPrefix("Model:")
+                    || title.hasPrefix("Modell:") || desc.hasPrefix("Modell:") {
                     located.modelButton = node
-                } else if title.hasPrefix("Usage:") || desc.hasPrefix("Usage:") {
+                } else if title.hasPrefix("Usage:") || desc.hasPrefix("Usage:")
+                    || title.hasPrefix("Nutzung:") || desc.hasPrefix("Nutzung:") {
                     located.usageButton = node
+                } else if located.modelButton == nil,
+                          (combined.contains("Sonnet") || combined.contains("Opus")
+                            || combined.contains("Haiku") || combined.contains("Fable")) {
+                    located.modelButton = node
                 }
             }
 
             if role == kAXTextAreaRole as String {
                 let ph = AX.string(node, "AXPlaceholderValue")
                 let classes = (AX.attribute(node, "AXDOMClassList") as [String]?) ?? []
-                if title == "Prompt" || ph.contains("Type /") || classes.contains("ProseMirror") || classes.contains("tiptap") {
+                if title == "Prompt" || ph.contains("Type /") || ph.contains("Tippe /")
+                    || classes.contains("ProseMirror") || classes.contains("tiptap") {
                     if AX.isFocused(node) || located.composer == nil {
                         located.composer = node
                     }
@@ -206,7 +216,7 @@ enum ClaudeDesktopUI {
 
     static func readConversationContext(in window: AXUIElement, excluding composer: AXUIElement, maxChars: Int) -> String? {
         guard let chatGroup = AX.first(in: window, limit: 3_000, where: { node in
-            AX.role(node) == "AXGroup" && AX.title(node) == "Chat messages"
+            AX.role(node) == "AXGroup" && (AX.title(node) == "Chat messages" || AX.title(node) == "Chat-Nachrichten")
         }) else { return nil }
         return ConversationExcerpt.read(from: chatGroup, excluding: composer, maxChars: maxChars)
     }
@@ -337,7 +347,10 @@ final class ClaudeDesktopModelSwitcher {
                     return Keyboard.userInteracted(since: started) ? .cancelledForTyping : fail("Could not reopen Claude Model menu for effort")
                 }
                 let items = ClaudeDesktopUI.menuItems(in: window)
-                guard let effortTrigger = items.first(where: { AX.title($0).lowercased().hasPrefix("effort") }) else {
+                guard let effortTrigger = items.first(where: {
+                    let lower = AX.title($0).lowercased()
+                    return lower.hasPrefix("effort") || lower.hasPrefix("aufwand") || lower.hasPrefix("denkaufwand")
+                }) else {
                     closePopoverIfOpen(in: window, pid: pid)
                     return fail("Effort control unavailable for this model in Claude")
                 }
@@ -346,12 +359,14 @@ final class ClaudeDesktopModelSwitcher {
                     return .cancelledForTyping
                 }
 
-                let desiredLabel = ClaudeModelParsing.claudeMenuLabel(forEffortSlug: targetEffort).lowercased()
+                let desiredLabels = ClaudeModelParsing.claudeMenuLabels(forEffortSlug: targetEffort).map { $0.lowercased() }
                 let effortOption = CodexControlWait.poll(timeout: 1.2) { () -> AXUIElement? in
                     let subItems = ClaudeDesktopUI.menuItems(in: window)
                     return subItems.first { item in
                         let title = AX.title(item).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                        return title == desiredLabel || title.hasPrefix(desiredLabel + " ")
+                        return desiredLabels.contains { label in
+                            title == label || title.hasPrefix(label + " ")
+                        }
                     }
                 }
                 guard let effortOption else {
@@ -389,7 +404,10 @@ final class ClaudeDesktopModelSwitcher {
     }
 
     private static func ensureMenuOpen(button: AXUIElement, in window: AXUIElement, pid: pid_t, since started: TimeInterval) -> Bool {
-        if ClaudeDesktopUI.menuItems(in: window).contains(where: { AX.title($0).lowercased().hasPrefix("effort") }) {
+        if ClaudeDesktopUI.menuItems(in: window).contains(where: {
+            let lower = AX.title($0).lowercased()
+            return lower.hasPrefix("effort") || lower.hasPrefix("aufwand") || lower.hasPrefix("denkaufwand")
+        }) {
             return true
         }
         for attempt in 0..<2 {

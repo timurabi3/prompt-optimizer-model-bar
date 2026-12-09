@@ -117,10 +117,11 @@ final class AdvisorProgressTests: XCTestCase {
         XCTAssertEqual(progress.stage, .done)
         XCTAssertEqual(progress.fraction, 1)
         XCTAssertEqual(progress.stageText, "Done")
-        XCTAssertEqual(progress.detailText(at: 8), "100% · 6s")
+        XCTAssertEqual(progress.detailText(at: 8), "100% · done in 6s")
+        XCTAssertNil(progress.remainingSeconds(at: 8))
     }
 
-    func testCaptionShowsTheStageLiveCountsPercentAndElapsedTime() {
+    func testCaptionShowsTheStageLiveCountsPercentAndTimeLeft() {
         var progress = AdvisorProgress(plan: plan, startedAt: 100)
         XCTAssertEqual(progress.stageText, "Reading your prompt…")
 
@@ -135,8 +136,8 @@ final class AdvisorProgressTests: XCTestCase {
         progress.apply(.thought, at: 105)
         XCTAssertEqual(progress.stageText, "Thinking · 2 steps")
 
-        // Cold plan: 5 s setup, then 4 of 8 s thinking done: (5 + 4) / 14 = 64 %.
-        XCTAssertEqual(progress.detailText(at: 105.4), "64% · 5s")
+        // Cold plan: 5 s setup, then 4.4 of 8 s thinking done: (5 + 4.4) / 14 = 64 %, with 3.6 s of thinking and 1 s of answer left.
+        XCTAssertEqual(progress.detailText(at: 105.4), "64% · ~5s left")
 
         progress.apply(.answer(characters: 1240), at: 109)
         XCTAssertEqual(progress.stageText, "Writing answer · 1240 chars")
@@ -170,5 +171,69 @@ final class AdvisorProgressTests: XCTestCase {
             setupSeconds: 0.5, launchedBackend: false, thinkSeconds: 6,
             answerSeconds: 0, answerCharacters: 0, promptCharacters: 40
         ))
+    }
+
+    // MARK: - Estimated time left
+
+    func testTimeLeftCountsDownAlongTheMeasuredPlan() throws {
+        var progress = AdvisorProgress(plan: plan, startedAt: 0)
+
+        // 1 s setup + 8 s model time + 1 s answer.
+        XCTAssertEqual(try XCTUnwrap(progress.remainingSeconds(at: 0)), 10, accuracy: 0.001)
+        XCTAssertEqual(progress.detailText(at: 0), "2% · ~10s left")
+
+        progress.apply(.sent, at: 1)
+        XCTAssertEqual(try XCTUnwrap(progress.remainingSeconds(at: 1)), 9, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(progress.remainingSeconds(at: 5)), 5, accuracy: 0.001)
+    }
+
+    func testStartingABackendExpectsTheLongerSetup() throws {
+        var progress = AdvisorProgress(plan: plan, startedAt: 0)
+        progress.apply(.connecting(launchingBackend: true), at: 0.1)
+
+        // Cold setup is 5 s: 3 s of it left at t = 2, then 8 + 1.
+        XCTAssertEqual(try XCTUnwrap(progress.remainingSeconds(at: 2)), 12, accuracy: 0.001)
+    }
+
+    func testTimeLeftFollowsTheStreamedAnswer() throws {
+        var progress = AdvisorProgress(plan: plan, startedAt: 0)
+        progress.apply(.sent, at: 1)
+        progress.apply(.answer(characters: 300), at: 8)
+
+        // A third of the 1 s answer is written; never below the one-second floor while running.
+        XCTAssertEqual(try XCTUnwrap(progress.remainingSeconds(at: 8.2)), 1, accuracy: 0.001)
+
+        var slowAnswer = AdvisorProgress(plan: AdvisorProgressPlan(
+            setupSeconds: 1, coldSetupSeconds: 5, thinkSeconds: 8, answerCharacters: 900, answerSeconds: 20
+        ), startedAt: 0)
+        slowAnswer.apply(.sent, at: 1)
+        slowAnswer.apply(.answer(characters: 450), at: 9)
+        XCTAssertEqual(try XCTUnwrap(slowAnswer.remainingSeconds(at: 9)), 10, accuracy: 0.001)
+    }
+
+    func testAnOverrunKeepsAnEstimateAboveZeroAndGrowsSlowly() throws {
+        var progress = AdvisorProgress(plan: plan, startedAt: 0)
+        progress.apply(.sent, at: 1)
+
+        // Thinking was planned for 8 s; at 21 s it is 12 s over.
+        let late = try XCTUnwrap(progress.remainingSeconds(at: 21))
+        XCTAssertEqual(late, 1 + 0.25 * 12 + 1, accuracy: 0.001)
+        let later = try XCTUnwrap(progress.remainingSeconds(at: 41))
+        XCTAssertGreaterThan(later, late)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(progress.remainingSeconds(at: 9)), 1)
+    }
+
+    func testTimeLeftIsFormattedInSecondsThenMinutes() {
+        XCTAssertEqual(AdvisorProgress.remainingText(4.2), "~5s left")
+        XCTAssertEqual(AdvisorProgress.remainingText(0.2), "~1s left")
+        XCTAssertEqual(AdvisorProgress.remainingText(59), "~59s left")
+        XCTAssertEqual(AdvisorProgress.remainingText(125), "~2m 05s left")
+    }
+
+    func testElapsedTimeStillFreezesWhenTheRunCompletes() {
+        var progress = AdvisorProgress(plan: plan, startedAt: 10)
+        XCTAssertEqual(progress.elapsedSeconds(at: 14.5), 4.5, accuracy: 0.001)
+        progress.complete(at: 16)
+        XCTAssertEqual(progress.elapsedSeconds(at: 99), 6, accuracy: 0.001)
     }
 }

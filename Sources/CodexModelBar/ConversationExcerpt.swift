@@ -13,25 +13,28 @@ enum ConversationExcerpt {
         return nil
     }
 
-    static func read(from root: AXUIElement, excluding composer: AXUIElement, maxChars: Int = 24_000) -> String? {
+    /// `skippingSubroles` leaves out whole regions such as a sidebar task list (`AXLandmarkComplementary`).
+    static func read(from root: AXUIElement, excluding composer: AXUIElement, maxChars: Int = 24_000,
+                     skippingSubroles: Set<String> = []) -> String? {
         guard maxChars > 0 else { return nil }
         let openingBudget = min(4_000, maxChars / 5)
         let recent = scan(from: root, excluding: composer, newestFirst: true,
-                          budget: maxChars - openingBudget, nodeLimit: 5_000)
+                          budget: maxChars - openingBudget, nodeLimit: 5_000, skippingSubroles: skippingSubroles)
         guard !recent.text.isEmpty else { return nil }
         guard recent.truncated else { return recent.text }
 
         let marker = "\n\n[Middle of accessible conversation omitted]\n\n"
         let opening = scan(from: root, excluding: composer, newestFirst: false,
                            budget: max(0, openingBudget - marker.count), nodeLimit: 1_000,
-                           stoppingAt: recent.edge)
+                           stoppingAt: recent.edge, skippingSubroles: skippingSubroles)
         if opening.text.isEmpty { return recent.text }
         return opening.text + (opening.reachedEdge ? "\n" : marker) + recent.text
     }
 
     private static func scan(
         from root: AXUIElement, excluding composer: AXUIElement, newestFirst: Bool,
-        budget: Int, nodeLimit: Int, stoppingAt boundary: AXUIElement? = nil
+        budget: Int, nodeLimit: Int, stoppingAt boundary: AXUIElement? = nil,
+        skippingSubroles: Set<String> = []
     ) -> (text: String, edge: AXUIElement?, truncated: Bool, reachedEdge: Bool) {
         var nodes = [root]
         var pieces: [String] = []
@@ -54,6 +57,7 @@ enum ConversationExcerpt {
             if CFEqual(node, composer) { continue }
             let role = AX.role(node)
             if skippedRoles.contains(role) { continue }
+            if !skippingSubroles.isEmpty, skippingSubroles.contains(AX.string(node, kAXSubroleAttribute)) { continue }
             if role == kAXStaticTextRole as String {
                 var text = AX.string(node, kAXValueAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
                 if text.isEmpty {

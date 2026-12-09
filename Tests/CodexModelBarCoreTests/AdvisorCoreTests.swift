@@ -76,6 +76,7 @@ final class AdvisorCoreTests: XCTestCase {
         XCTAssertTrue(messages.user.contains("Fix webhook retries"))
         XCTAssertTrue(messages.user.contains("webhook.ts currently uses delayMs = 2000"))
         XCTAssertTrue(messages.system.contains("Resolve follow-ups before scoring"))
+        XCTAssertTrue(messages.system.contains("Fast Tie-Break"))
         XCTAssertTrue(messages.user.contains("claude-haiku-5-5"))
         XCTAssertTrue(messages.user.contains("Terminal-Bench 4.0"))
         XCTAssertTrue(messages.user.contains("Update retry delay in webhook.ts"))
@@ -450,5 +451,86 @@ final class AdvisorCoreTests: XCTestCase {
         XCTAssertTrue(built.user.contains("error-dialog.png"))
         XCTAssertTrue(built.user.contains("clipboard-preview.png"))
         XCTAssertTrue(built.user.contains("AppController.swift"))
+    }
+
+    func testRecommendedAndEffectiveTimeoutsScaleWithModelEffortAndPromptSize() {
+        let fastEval = GeminiTaskConfiguration.defaultEvaluation
+        XCTAssertFalse(fastEval.isFixedReasoningModel)
+        XCTAssertFalse(fastEval.isHeavyReasoningSelection)
+        XCTAssertEqual(fastEval.recommendedMinimumTimeoutSeconds(isOptimization: false), 45)
+        XCTAssertEqual(fastEval.effectiveTimeoutSeconds(promptCharacterCount: 500, isOptimization: false), 45)
+
+        let orchestratorEval = GeminiTaskConfiguration(
+            provider: .gemini,
+            transport: .auto,
+            model: "gemini-pro-orchestrator",
+            reasoningLevel: .medium,
+            endpointURL: "http://127.0.0.1:8099/v1",
+            timeoutSeconds: 45
+        )
+        XCTAssertTrue(orchestratorEval.isFixedReasoningModel)
+        XCTAssertTrue(orchestratorEval.isHeavyReasoningSelection)
+        XCTAssertEqual(orchestratorEval.recommendedMinimumTimeoutSeconds(isOptimization: false), 120)
+        XCTAssertEqual(orchestratorEval.recommendedMinimumTimeoutSeconds(isOptimization: true), 180)
+        XCTAssertEqual(orchestratorEval.effectiveTimeoutSeconds(promptCharacterCount: 1_385, isOptimization: false), 120)
+        XCTAssertGreaterThan(orchestratorEval.effectiveTimeoutSeconds(promptCharacterCount: 26_500, isOptimization: false), 160)
+
+        let orchestratorNeon = GeminiTaskConfiguration(
+            provider: .gemini,
+            transport: .auto,
+            model: "gemini-pro-orchestrator-neon",
+            reasoningLevel: .low,
+            endpointURL: "http://127.0.0.1:8099/v1",
+            timeoutSeconds: 45
+        )
+        XCTAssertTrue(orchestratorNeon.isFixedReasoningModel)
+        XCTAssertEqual(orchestratorNeon.recommendedMinimumTimeoutSeconds(isOptimization: false), 120)
+        XCTAssertEqual(orchestratorNeon.recommendedMinimumTimeoutSeconds(isOptimization: true), 180)
+
+        let neonXHigh = GeminiTaskConfiguration.defaultOptimization
+        XCTAssertEqual(neonXHigh.recommendedMinimumTimeoutSeconds(isOptimization: false), 120)
+        XCTAssertEqual(neonXHigh.recommendedMinimumTimeoutSeconds(isOptimization: true), 180)
+        XCTAssertEqual(neonXHigh.effectiveTimeoutSeconds(promptCharacterCount: 500, isOptimization: true), 180)
+
+        // Explicit short test timeouts (< 30s) remain intact.
+        let testShort = GeminiTaskConfiguration(
+            provider: .gemini,
+            transport: .agyACP,
+            model: "gemini-pro-orchestrator",
+            reasoningLevel: .xhigh,
+            endpointURL: "",
+            timeoutSeconds: 20
+        )
+        XCTAssertEqual(testShort.effectiveTimeoutSeconds(promptCharacterCount: 30_000, isOptimization: true), 20)
+    }
+
+    func testOrchestratorTimeoutMigratesWhileDefaultEvaluationStaysUntouched() {
+        let evalDefault = GeminiModelAliases.migrateConfiguration(.defaultEvaluation, isOptimization: false)
+        XCTAssertFalse(evalDefault.didMigrate)
+        XCTAssertEqual(evalDefault.config.timeoutSeconds, 45)
+
+        let storedEval = GeminiTaskConfiguration(
+            provider: .gemini,
+            transport: .auto,
+            model: "gemini-pro-orchestrator",
+            reasoningLevel: .medium,
+            endpointURL: "http://127.0.0.1:8099/v1",
+            timeoutSeconds: 45
+        )
+        let migratedEval = GeminiModelAliases.migrateConfiguration(storedEval, isOptimization: false)
+        XCTAssertTrue(migratedEval.didMigrate)
+        XCTAssertEqual(migratedEval.config.timeoutSeconds, 120)
+
+        let storedOpt = GeminiTaskConfiguration(
+            provider: .gemini,
+            transport: .auto,
+            model: "gemini-pro-orchestrator",
+            reasoningLevel: .xhigh,
+            endpointURL: "http://127.0.0.1:8099/v1",
+            timeoutSeconds: 120
+        )
+        let migratedOpt = GeminiModelAliases.migrateConfiguration(storedOpt, isOptimization: true)
+        XCTAssertTrue(migratedOpt.didMigrate)
+        XCTAssertEqual(migratedOpt.config.timeoutSeconds, 180)
     }
 }

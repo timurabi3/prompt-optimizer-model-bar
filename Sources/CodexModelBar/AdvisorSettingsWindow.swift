@@ -3,7 +3,16 @@ import CodexModelBarCore
 
 /// Native configuration window allowing independent AI providers, models,
 /// reasoning depths, endpoints, and Keychain credentials for Model Evaluation vs. Prompt Optimization.
-final class AdvisorSettingsWindowController: NSWindowController {
+final class AdvisorSettingsWindowController: NSWindowController, NSComboBoxDelegate {
+    private static let timeoutPresets: [(seconds: Double, title: String)] = [
+        (45, "45 seconds"),
+        (60, "60 seconds"),
+        (90, "90 seconds"),
+        (120, "120 seconds (2 min)"),
+        (180, "180 seconds (3 min)"),
+        (240, "240 seconds (4 min)"),
+        (300, "300 seconds (5 min)"),
+    ]
     private final class FlippedDocumentView: NSView {
         override var isFlipped: Bool { true }
     }
@@ -27,6 +36,7 @@ final class AdvisorSettingsWindowController: NSWindowController {
             action: nil
         )
         let endpointField = NSTextField()
+        let timeoutPopup = NSPopUpButton()
         let testButton: NSButton
 
         init(section: TaskSection, defaultProvider: AdvisorProvider = .gemini, testTitle: String) {
@@ -58,6 +68,11 @@ final class AdvisorSettingsWindowController: NSWindowController {
     private let testStatusLabel = NSTextField(wrappingLabelWithString: "")
     private let scrollView = NSScrollView()
     private let settingsStack = NSStackView()
+
+    private var promptBarCheckboxes: [TargetHostApp: NSButton] = [:]
+
+    /// Called after Save, once the new preferences are stored, so the bars can follow them at once.
+    var onSettingsSaved: (() -> Void)?
 
     private var discoveredGeminiModels: [String] = []
     private var discoveredOllamaModels: [String] = []
@@ -107,6 +122,22 @@ final class AdvisorSettingsWindowController: NSWindowController {
         window?.makeKeyAndOrderFront(nil)
     }
 
+    func isPromptBarCheckboxOnForTesting(_ host: TargetHostApp) -> Bool {
+        promptBarCheckboxes[host]?.state == .on
+    }
+
+    func setPromptBarCheckboxForTesting(_ enabled: Bool, host: TargetHostApp) {
+        promptBarCheckboxes[host]?.state = enabled ? .on : .off
+    }
+
+    var promptBarCheckboxHostsForTesting: [TargetHostApp] {
+        TargetHostApp.allCases.filter { promptBarCheckboxes[$0] != nil }
+    }
+
+    func saveForTesting() { saveAndClose() }
+
+    func resetDefaultsForTesting() { resetDefaults() }
+
     func selectProviderForTesting(_ provider: AdvisorProvider, section: TaskSection) {
         let controls = sectionControls(for: section)
         selectProviderItem(provider, in: controls.providerPopup)
@@ -123,6 +154,29 @@ final class AdvisorSettingsWindowController: NSWindowController {
 
     func setEndpointForTesting(_ endpoint: String, section: TaskSection) {
         sectionControls(for: section).endpointField.stringValue = endpoint
+    }
+
+    func selectModelForTesting(_ model: String, section: TaskSection) {
+        let controls = sectionControls(for: section)
+        controls.modelCombo.stringValue = model
+        syncRecommendedTimeoutFloor(for: controls)
+        updateProviderDependentControls(for: controls)
+    }
+
+    func selectEffortForTesting(_ level: GeminiReasoningLevel, section: TaskSection) {
+        let controls = sectionControls(for: section)
+        controls.effortControl.selectedSegment = GeminiReasoningLevel.allCases.firstIndex(of: level) ?? 1
+        syncRecommendedTimeoutFloor(for: controls)
+        updateProviderDependentControls(for: controls)
+    }
+
+    func selectTimeoutForTesting(_ seconds: Double, section: TaskSection) {
+        let controls = sectionControls(for: section)
+        selectTimeout(seconds, in: controls.timeoutPopup)
+    }
+
+    func isEffortEnabledForTesting(section: TaskSection) -> Bool {
+        sectionControls(for: section).effortControl.isEnabled
     }
 
     func keyActionEnabledForTesting(section: TaskSection) -> Bool {
@@ -182,6 +236,8 @@ final class AdvisorSettingsWindowController: NSWindowController {
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.preferredMaxLayoutWidth = 630
         rootStack.addArrangedSubview(makeBox(title: "Available Integrations & Keychain Status", content: statusLabel))
+
+        rootStack.addArrangedSubview(makeBox(title: "Prompt Bar — show it in each app", content: makePromptBarSection()))
 
         rootStack.addArrangedSubview(makeTaskSection(
             title: "Model Evaluation (Recommend Model — prioritizes accuracy & low latency)",
@@ -259,6 +315,27 @@ final class AdvisorSettingsWindowController: NSWindowController {
         }
     }
 
+    /// One switch per supported app. Every app starts on; turning one off hides its bar and stops watching that app.
+    private func makePromptBarSection() -> NSView {
+        let caption = NSTextField(wrappingLabelWithString: "The bar sits under each app's window with the model buttons, Recommend Model and Optimize Prompt. Switch it off for the apps where you don't want it.")
+        caption.font = .systemFont(ofSize: 11)
+        caption.textColor = .secondaryLabelColor
+        caption.preferredMaxLayoutWidth = 630
+
+        var rows: [NSView] = [caption]
+        for host in TargetHostApp.allCases {
+            let checkbox = NSButton(checkboxWithTitle: host.promptBarSettingTitle, target: nil, action: nil)
+            checkbox.setAccessibilityIdentifier("promptBar.\(host.rawValue)")
+            promptBarCheckboxes[host] = checkbox
+            rows.append(checkbox)
+        }
+        let stack = NSStackView(views: rows)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        return stack
+    }
+
     private func makeTaskSection(title: String, controls: TaskSectionControls) -> NSBox {
         let tag = controls.section == .evaluation ? 0 : 1
 
@@ -283,8 +360,19 @@ final class AdvisorSettingsWindowController: NSWindowController {
 
         controls.modelCombo.usesDataSource = false
         controls.modelCombo.completes = true
+        controls.modelCombo.tag = tag
+        controls.modelCombo.delegate = self
         controls.modelCombo.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         controls.modelCombo.widthAnchor.constraint(equalToConstant: 345).isActive = true
+
+        controls.effortControl.tag = tag
+        controls.effortControl.target = self
+        controls.effortControl.action = #selector(effortControlChanged(_:))
+
+        for preset in Self.timeoutPresets {
+            controls.timeoutPopup.addItem(withTitle: preset.title)
+            controls.timeoutPopup.lastItem?.representedObject = NSNumber(value: preset.seconds)
+        }
 
         controls.refreshButton.tag = tag
         controls.refreshButton.target = self
@@ -307,6 +395,7 @@ final class AdvisorSettingsWindowController: NSWindowController {
             [makeFormLabel("Transport:"), controls.transportPopup],
             [makeFormLabel("Model:"), modelRow],
             [makeFormLabel("Reasoning Level:"), controls.effortControl],
+            [makeFormLabel("Timeout:"), controls.timeoutPopup],
             [makeFormLabel("Endpoint URL:"), controls.endpointField],
         ])
         grid.rowSpacing = 8
@@ -346,6 +435,10 @@ final class AdvisorSettingsWindowController: NSWindowController {
         applyConfig(AdvisorPreferences.evaluationConfig, to: evalControls)
         applyConfig(AdvisorPreferences.optimizationConfig, to: optControls)
         includeContextCheckbox.state = AdvisorPreferences.includeConversationContext ? .on : .off
+        let promptBar = AdvisorPreferences.promptBarSettings
+        for (host, checkbox) in promptBarCheckboxes {
+            checkbox.state = promptBar.isEnabled(host) ? .on : .off
+        }
         agyPathField.stringValue = AdvisorPreferences.configuredAgyBinaryPath ?? ""
         updateKeyFieldStatus()
     }
@@ -359,6 +452,7 @@ final class AdvisorSettingsWindowController: NSWindowController {
         controls.effortControl.selectedSegment = GeminiReasoningLevel.allCases.firstIndex(of: config.reasoningLevel) ?? 1
         controls.endpointField.stringValue = config.endpointURL.isEmpty ? config.provider.defaultEndpoint : config.endpointURL
         controls.endpointField.placeholderString = config.provider.defaultEndpoint
+        selectTimeout(config.timeoutSeconds, in: controls.timeoutPopup)
         updateProviderDependentControls(for: controls)
     }
 
@@ -388,6 +482,7 @@ final class AdvisorSettingsWindowController: NSWindowController {
             controls.endpointField.stringValue = newProvider.defaultEndpoint
         }
         controls.endpointField.placeholderString = newProvider.defaultEndpoint
+        syncRecommendedTimeoutFloor(for: controls)
         updateProviderDependentControls(for: controls)
     }
 
@@ -418,28 +513,61 @@ final class AdvisorSettingsWindowController: NSWindowController {
             ? "Choose Antigravity CLI, local proxy, direct API, or Auto"
             : "Only used for Google Gemini (Direct HTTPS / local endpoint used automatically)"
 
-        let supportsEffort = controls.provider.supportsReasoningEffort
+        let trimmedModel = controls.modelCombo.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isFixedOrchestrator = controls.provider == .gemini && trimmedModel.hasPrefix("gemini-pro-orchestrator")
+        let supportsEffort = controls.provider.supportsReasoningEffort && !isFixedOrchestrator
         controls.effortControl.isEnabled = supportsEffort
-        controls.effortControl.toolTip = supportsEffort
-            ? "Reasoning effort level passed when supported by the selected model"
-            : "Reasoning level selector is used for Gemini and OpenAI reasoning models"
+        if isFixedOrchestrator {
+            controls.effortControl.toolTip = "Orchestrator models use fixed deep reasoning depth"
+        } else {
+            controls.effortControl.toolTip = supportsEffort
+                ? "Reasoning effort level passed when supported by the selected model"
+                : "Reasoning level selector is used for Gemini and OpenAI reasoning models"
+        }
     }
 
-    private func currentConfig(from controls: TaskSectionControls) -> GeminiTaskConfiguration {
+    private func currentConfig(from controls: TaskSectionControls, modelOverride: String? = nil) -> GeminiTaskConfiguration {
         let transportRaw = controls.transportPopup.selectedItem?.representedObject as? String ?? GeminiTransportKind.auto.rawValue
         let effortIndex = max(0, min(GeminiReasoningLevel.allCases.count - 1, controls.effortControl.selectedSegment))
-        let trimmedModel = controls.modelCombo.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawModel = modelOverride ?? controls.modelCombo.stringValue
+        let trimmedModel = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedModel = trimmedModel.isEmpty ? controls.defaultModelForSection : trimmedModel
         let trimmedEndpoint = controls.endpointField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let timeout: Double = controls.section == .evaluation ? 45 : 120
-        return GeminiTaskConfiguration(
+        var config = GeminiTaskConfiguration(
             provider: controls.provider,
             transport: GeminiTransportKind(rawValue: transportRaw) ?? .auto,
             model: resolvedModel,
             reasoningLevel: GeminiReasoningLevel.allCases[effortIndex],
             endpointURL: trimmedEndpoint.isEmpty ? controls.provider.defaultEndpoint : trimmedEndpoint,
-            timeoutSeconds: timeout
+            timeoutSeconds: 0
         )
+        let selectedTimeout = (controls.timeoutPopup.selectedItem?.representedObject as? NSNumber)?.doubleValue
+        config.timeoutSeconds = selectedTimeout ?? config.recommendedMinimumTimeoutSeconds(isOptimization: controls.section == .optimization)
+        return config
+    }
+
+    private func syncRecommendedTimeoutFloor(for controls: TaskSectionControls, modelOverride: String? = nil) {
+        let config = currentConfig(from: controls, modelOverride: modelOverride)
+        let floor = config.recommendedMinimumTimeoutSeconds(isOptimization: controls.section == .optimization)
+        if config.timeoutSeconds < floor {
+            selectTimeout(floor, in: controls.timeoutPopup)
+        }
+    }
+
+    private func selectTimeout(_ seconds: Double, in popup: NSPopUpButton) {
+        let normalized = max(1.0, seconds.rounded())
+        if let idx = popup.itemArray.firstIndex(where: {
+            (($0.representedObject as? NSNumber)?.doubleValue ?? -1) == normalized
+        }) {
+            popup.selectItem(at: idx)
+            return
+        }
+        let customTitle = "\(Int(normalized)) seconds"
+        popup.addItem(withTitle: customTitle)
+        popup.lastItem?.representedObject = NSNumber(value: normalized)
+        if let idx = popup.itemArray.indices.last {
+            popup.selectItem(at: idx)
+        }
     }
 
     private func selectProviderItem(_ provider: AdvisorProvider, in popup: NSPopUpButton) {
@@ -518,6 +646,31 @@ final class AdvisorSettingsWindowController: NSWindowController {
         guard let raw = sender.selectedItem?.representedObject as? String,
               let provider = AdvisorProvider(rawValue: raw) else { return }
         applyProviderChange(for: controls, to: provider)
+    }
+
+    @objc private func effortControlChanged(_ sender: NSSegmentedControl) {
+        let controls = sender.tag == 0 ? evalControls : optControls
+        syncRecommendedTimeoutFloor(for: controls)
+        updateProviderDependentControls(for: controls)
+    }
+
+    func comboBoxSelectionDidChange(_ notification: Notification) {
+        guard let combo = notification.object as? NSComboBox else { return }
+        let controls = combo.tag == 0 ? evalControls : optControls
+        let idx = combo.indexOfSelectedItem
+        let selected = idx >= 0 ? (combo.itemObjectValue(at: idx) as? String ?? combo.stringValue) : combo.stringValue
+        if idx >= 0 {
+            combo.stringValue = selected
+        }
+        syncRecommendedTimeoutFloor(for: controls, modelOverride: selected)
+        updateProviderDependentControls(for: controls)
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        guard let combo = obj.object as? NSComboBox else { return }
+        let controls = combo.tag == 0 ? evalControls : optControls
+        syncRecommendedTimeoutFloor(for: controls)
+        updateProviderDependentControls(for: controls)
     }
 
     @objc private func refreshModelsClicked(_ sender: NSButton) {
@@ -623,6 +776,11 @@ final class AdvisorSettingsWindowController: NSWindowController {
         AdvisorPreferences.optimizationConfig = currentConfig(from: optControls)
         AdvisorPreferences.includeConversationContext = includeContextCheckbox.state == .on
         AdvisorPreferences.configuredAgyBinaryPath = agyPathField.stringValue
+        var promptBar = PromptBarSettings()
+        for (host, checkbox) in promptBarCheckboxes {
+            promptBar.setEnabled(checkbox.state == .on, for: host)
+        }
+        AdvisorPreferences.promptBarSettings = promptBar
         let enteredKey = apiKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !enteredKey.isEmpty, let account = KeychainStore.account(for: selectedKeyProvider) {
             guard keyWriter(enteredKey, account) else {
@@ -631,6 +789,7 @@ final class AdvisorSettingsWindowController: NSWindowController {
             }
         }
         window?.close()
+        onSettingsSaved?()
     }
 
     @objc private func cancelClose() {
@@ -658,6 +817,7 @@ final class AdvisorSettingsWindowController: NSWindowController {
     @objc private func resetDefaults() {
         AdvisorPreferences.resetDefaults()
         loadValues()
-        testStatusLabel.stringValue = "Reset evaluation & optimization settings to defaults."
+        testStatusLabel.stringValue = "Reset evaluation, optimization and prompt bar settings to defaults."
+        onSettingsSaved?()
     }
 }

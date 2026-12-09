@@ -24,6 +24,20 @@ final class CodexWindowTracker {
         var isMostlyCovered: Bool // Updated by the full scan, the only read of front-to-back order. Any normal window counts, so a bar never floats over Chrome covering an idle Codex window.
     }
 
+    /// One more host app's windows, for the apps added after the original three (Antigravity, zCode).
+    struct HostWindows: Equatable {
+        var pid: pid_t?
+        var windowFrame: CGRect?
+        var isFrontmost = false
+        var taskWindows: [TaskWindow] = []
+        var focusedWindowID: CGWindowID?
+
+        var showsWindow: Bool { pid != nil && (windowFrame != nil || !taskWindows.isEmpty) }
+    }
+
+    /// Hosts tracked through `Snapshot.additionalHosts`, in the order they win the foreground tie-break.
+    static let additionalHostApps: [TargetHostApp] = [.antigravity, .zcode]
+
     struct Snapshot: Equatable {
         /// Codex's running app, when it is running.
         var codexPID: pid_t?
@@ -52,6 +66,9 @@ final class CodexWindowTracker {
         var antigravityTaskWindows: [TaskWindow] = []
         var antigravityFocusedWindowID: CGWindowID? = nil
 
+        /// Antigravity and zCode, keyed by host.
+        var additionalHosts: [TargetHostApp: HostWindows] = [:]
+
         var activeHost: TargetHostApp = .codex
 
         var activePID: pid_t? {
@@ -59,6 +76,7 @@ final class CodexWindowTracker {
             case .codex: return codexPID
             case .claudeDesktop: return claudePID
             case .antigravityIDE: return antigravityPID
+            case .antigravity, .zcode: return additionalHosts[activeHost]?.pid
             }
         }
         var activeIsFrontmost: Bool {
@@ -66,6 +84,7 @@ final class CodexWindowTracker {
             case .codex: return codexIsFrontmost
             case .claudeDesktop: return claudeIsFrontmost
             case .antigravityIDE: return antigravityIsFrontmost
+            case .antigravity, .zcode: return additionalHosts[activeHost]?.isFrontmost ?? false
             }
         }
         var activeWindowFrame: CGRect? {
@@ -73,6 +92,7 @@ final class CodexWindowTracker {
             case .codex: return windowFrame
             case .claudeDesktop: return claudeWindowFrame
             case .antigravityIDE: return antigravityWindowFrame
+            case .antigravity, .zcode: return additionalHosts[activeHost]?.windowFrame
             }
         }
         var activeTaskWindows: [TaskWindow] {
@@ -80,6 +100,7 @@ final class CodexWindowTracker {
             case .codex: return taskWindows
             case .claudeDesktop: return claudeTaskWindows
             case .antigravityIDE: return antigravityTaskWindows
+            case .antigravity, .zcode: return additionalHosts[activeHost]?.taskWindows ?? []
             }
         }
         var activeFocusedWindowID: CGWindowID? {
@@ -87,6 +108,7 @@ final class CodexWindowTracker {
             case .codex: return focusedWindowID
             case .claudeDesktop: return claudeFocusedWindowID
             case .antigravityIDE: return antigravityFocusedWindowID
+            case .antigravity, .zcode: return additionalHosts[activeHost]?.focusedWindowID
             }
         }
 
@@ -98,6 +120,9 @@ final class CodexWindowTracker {
                 return claudePID != nil && (claudeWindowFrame != nil || !claudeTaskWindows.isEmpty) && (claudeIsFrontmost || toolbarContextIsActive)
             case .antigravityIDE:
                 return antigravityPID != nil && (antigravityWindowFrame != nil || !antigravityTaskWindows.isEmpty) && (antigravityIsFrontmost || toolbarContextIsActive)
+            case .antigravity, .zcode:
+                guard let host = additionalHosts[activeHost] else { return false }
+                return host.showsWindow && (host.isFrontmost || toolbarContextIsActive)
             }
         }
 
@@ -107,6 +132,11 @@ final class CodexWindowTracker {
             codexIsFrontmost = codexPID != nil && pid == codexPID
             claudeIsFrontmost = claudePID != nil && pid == claudePID
             antigravityIsFrontmost = antigravityPID != nil && pid == antigravityPID
+            for host in CodexWindowTracker.additionalHostApps {
+                guard var state = additionalHosts[host] else { continue }
+                state.isFrontmost = state.pid != nil && state.pid == pid
+                additionalHosts[host] = state
+            }
 
             if codexIsFrontmost {
                 activeHost = .codex
@@ -114,10 +144,16 @@ final class CodexWindowTracker {
                 activeHost = .claudeDesktop
             } else if antigravityIsFrontmost {
                 activeHost = .antigravityIDE
+            } else if let frontmost = CodexWindowTracker.additionalHostApps.first(where: { additionalHosts[$0]?.isFrontmost == true }) {
+                activeHost = frontmost
             } else if let claudePID, lastDirectApplicationPID == claudePID {
                 activeHost = .claudeDesktop
             } else if let antigravityPID, lastDirectApplicationPID == antigravityPID {
                 activeHost = .antigravityIDE
+            } else if let recent = CodexWindowTracker.additionalHostApps.first(where: {
+                additionalHosts[$0]?.pid != nil && additionalHosts[$0]?.pid == lastDirectApplicationPID
+            }) {
+                activeHost = recent
             } else {
                 activeHost = .codex
             }
@@ -141,6 +177,8 @@ final class CodexWindowTracker {
     }
 
     var onChange: ((Snapshot) -> Void)?
+    /// Hosts the user turned the prompt bar off for are left alone: not scanned, and reported as not running.
+    var isHostEnabled: (TargetHostApp) -> Bool = { _ in true }
     var onStaleAXTrustDetected: ((TargetHostApp) -> Void)?
     private(set) var snapshot = Snapshot(codexPID: nil, windowFrame: nil, codexIsFrontmost: false)
 
@@ -152,6 +190,10 @@ final class CodexWindowTracker {
     private var lastKnownAntigravityPID: pid_t?
     private var lastClaudeScanDiagnostic = ""
     private var lastAntigravityScanDiagnostic = ""
+    private var trackedExtraWindowIDs: [TargetHostApp: CGWindowID] = [:]
+    private var lastKnownExtraPIDs: [TargetHostApp: pid_t] = [:]
+    private var lastExtraScanDiagnostics: [TargetHostApp: String] = [:]
+    private var extraAXAPIDisabledCounts: [TargetHostApp: Int] = [:]
     private var claudeAXAPIDisabledCount = 0
     private var codexAXAPIDisabledCount = 0
     private var antigravityAXAPIDisabledCount = 0
@@ -234,6 +276,29 @@ final class CodexWindowTracker {
         return nil
     }
 
+    /// The running Antigravity (not the IDE) or zCode app, if any.
+    func additionalApp(for host: TargetHostApp) -> NSRunningApplication? {
+        guard Self.additionalHostApps.contains(host) else { return nil }
+        for bundleID in host.bundleIDs {
+            if let app = resolveRunningApp(bundleID: bundleID, cachedPID: lastKnownExtraPIDs[host]) {
+                lastKnownExtraPIDs[host] = app.processIdentifier
+                return app
+            }
+        }
+        if let pid = snapshot.additionalHosts[host]?.pid,
+           let previous = NSRunningApplication(processIdentifier: pid),
+           !previous.isTerminated,
+           let bid = previous.bundleIdentifier,
+           host.bundleIDs.contains(bid) {
+            lastKnownExtraPIDs[host] = pid
+            return previous
+        }
+        return nil
+    }
+
+    var antigravityStandaloneApp: NSRunningApplication? { additionalApp(for: .antigravity) }
+    var zcodeApp: NSRunningApplication? { additionalApp(for: .zcode) }
+
     private func resolveRunningApp(bundleID: String, cachedPID: pid_t?) -> NSRunningApplication? {
         if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
             .first(where: { !$0.isTerminated }) {
@@ -257,6 +322,7 @@ final class CodexWindowTracker {
         case .codex: return codexApp
         case .claudeDesktop: return claudeApp
         case .antigravityIDE: return antigravityApp
+        case .antigravity, .zcode: return additionalApp(for: host)
         }
     }
 
@@ -265,14 +331,19 @@ final class CodexWindowTracker {
     /// Full window-list scan: choose the Codex, Claude Code, and Antigravity IDE windows to follow.
     func fullScan() {
         guard !scanInFlight else { return }
-        let codex = codexApp
-        let claude = claudeApp
-        let antigravity = antigravityApp
-        if codex == nil && claude == nil && antigravity == nil {
+        let codex = enabledApp(.codex)
+        let claude = enabledApp(.claudeDesktop)
+        let antigravity = enabledApp(.antigravityIDE)
+        var extraApps: [TargetHostApp: NSRunningApplication] = [:]
+        for host in Self.additionalHostApps {
+            if let app = enabledApp(host) { extraApps[host] = app }
+        }
+        if codex == nil && claude == nil && antigravity == nil && extraApps.isEmpty {
             if let previousPID = snapshot.codexPID { Log.info("codex-discovery no-live-app previous-pid=\(previousPID)") }
             trackedWindowID = nil
             trackedClaudeWindowID = nil
             trackedAntigravityWindowID = nil
+            trackedExtraWindowIDs = [:]
             var empty = Snapshot(codexPID: nil, windowFrame: nil, codexIsFrontmost: false)
             updateForeground(in: &empty)
             publish(empty)
@@ -281,6 +352,7 @@ final class CodexWindowTracker {
         let codexPID = codex?.processIdentifier
         let claudePID = claude?.processIdentifier
         let antigravityPID = antigravity?.processIdentifier
+        let extraPIDs = extraApps.mapValues(\.processIdentifier)
         let agentFlowPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: AppInfo.agentFlowBundleID)
             .map(\.processIdentifier))
         scanInFlight = true
@@ -360,7 +432,7 @@ final class CodexWindowTracker {
                     antigravityStdWinCount = stdWindows.count
                     var reasons: [String] = []
                     for win in stdWindows {
-                        let located = AntigravityIDEUI.locate(in: win)
+                        let located = AntigravityIDEUI.locate(in: win, host: .antigravityIDE)
                         if located.composer != nil || located.modelButton != nil {
                             if let f = Self.axFrame(win) { antigravityFrames.append(f) }
                             reasons.append("agent-ready")
@@ -380,14 +452,20 @@ final class CodexWindowTracker {
                 }
             }
 
+            var extraScans: [TargetHostApp: ExtraHostScan] = [:]
+            for (host, pid) in extraPIDs {
+                extraScans[host] = Self.scanExtraHost(host, pid: pid, needsMainWindow: needsMainWindow)
+            }
+
             let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                 as? [[String: Any]] ?? []
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.scanInFlight = false
-                guard self.codexApp?.processIdentifier == codexPID
-                    && self.claudeApp?.processIdentifier == claudePID
-                    && self.antigravityApp?.processIdentifier == antigravityPID else {
+                guard self.enabledApp(.codex)?.processIdentifier == codexPID
+                    && self.enabledApp(.claudeDesktop)?.processIdentifier == claudePID
+                    && self.enabledApp(.antigravityIDE)?.processIdentifier == antigravityPID
+                    && Self.additionalHostApps.allSatisfy({ self.enabledApp($0)?.processIdentifier == extraPIDs[$0] }) else {
                     self.fullScan()
                     return
                 }
@@ -503,6 +581,46 @@ final class CodexWindowTracker {
                 }
                 self.trackedAntigravityWindowID = chosenAntigravity?.0
 
+                var extras: [TargetHostApp: HostWindows] = [:]
+                for host in Self.additionalHostApps {
+                    guard let pid = extraPIDs[host], let scan = extraScans[host] else {
+                        self.trackedExtraWindowIDs[host] = nil
+                        self.extraAXAPIDisabledCounts[host] = 0
+                        continue
+                    }
+                    if needsMainWindow && scan.axErr == .apiDisabled {
+                        self.extraAXAPIDisabledCounts[host, default: 0] += 1
+                        if self.extraAXAPIDisabledCounts[host] == 2 { self.onStaleAXTrustDetected?(host) }
+                    } else {
+                        self.extraAXAPIDisabledCounts[host] = 0
+                    }
+                    let chosen: (CGWindowID, CGRect)?
+                    let windows: [TaskWindow]
+                    if needsMainWindow && scan.frames.isEmpty {
+                        chosen = nil
+                        windows = []
+                    } else {
+                        chosen = Self.chooseWindow(in: infos, pid: pid, mainFrame: scan.mainFrame,
+                                                   needsMainWindow: needsMainWindow, minimumSize: self.minimumSize,
+                                                   previousWindowID: self.trackedExtraWindowIDs[host])
+                        windows = Self.taskWindows(in: infos, pid: pid, standardWindowFrames: scan.frames,
+                                                   chosenWindowID: chosen?.0,
+                                                   previousWindowIDs: needsMainWindow ? Set((self.snapshot.additionalHosts[host]?.taskWindows ?? []).map(\.id)) : [],
+                                                   minimumSize: self.minimumSize)
+                    }
+                    let diag = "\(host.rawValue)-scan trusted=\(needsMainWindow) pid=\(pid) axErr=\(scan.axErr.rawValue) axWins=\(scan.axWinCount) stdWins=\(scan.stdWinCount) frames=\(scan.frames.count) chosen=\(chosen.map { String($0.0) } ?? "none") reason=\(scan.reason)"
+                    if self.lastExtraScanDiagnostics[host] != diag {
+                        self.lastExtraScanDiagnostics[host] = diag
+                        Log.info(diag)
+                    }
+                    if self.trackedExtraWindowIDs[host] != chosen?.0 {
+                        Log.info("window-anchor host=\(host.rawValue) id=\(chosen.map { String($0.0) } ?? "none")")
+                    }
+                    self.trackedExtraWindowIDs[host] = chosen?.0
+                    extras[host] = HostWindows(pid: pid, windowFrame: chosen.map { Self.cocoa($0.1) },
+                                               isFrontmost: false, taskWindows: windows, focusedWindowID: chosen?.0)
+                }
+
                 var next = Snapshot(codexPID: codexPID, windowFrame: chosenCodex.map { Self.cocoa($0.1) },
                                     codexIsFrontmost: false, agentFlowPanelFrames: panels.map { Self.cocoa($0.1) },
                                     taskWindows: codexWindows, focusedWindowID: chosenCodex?.0,
@@ -513,10 +631,67 @@ final class CodexWindowTracker {
                                     antigravityIsFrontmost: false, antigravityTaskWindows: antigravityWindows,
                                     antigravityFocusedWindowID: chosenAntigravity?.0,
                                     activeHost: .codex)
+                next.additionalHosts = extras
                 self.updateForeground(in: &next)
                 self.publish(next)
             }
         }
+    }
+
+    private func enabledApp(_ host: TargetHostApp) -> NSRunningApplication? {
+        isHostEnabled(host) ? runningApp(for: host) : nil
+    }
+
+    /// What one Accessibility read of an Antigravity or zCode app found.
+    private struct ExtraHostScan {
+        var mainFrame: CGRect?
+        var frames: [CGRect] = []
+        var axErr: AXError = .success
+        var axWinCount = 0
+        var stdWinCount = 0
+        var reason: String
+    }
+
+    /// Lists the standard windows of Antigravity or zCode. A window without its agent composer yet (sidebar collapsed, a
+    /// settings page) is still followed, so the bar stays attached while the app is being used. Call on `AX.queue`.
+    private static func scanExtraHost(_ host: TargetHostApp, pid: pid_t, needsMainWindow: Bool) -> ExtraHostScan {
+        var scan = ExtraHostScan(reason: needsMainWindow ? "no-pid" : "untrusted")
+        guard needsMainWindow else { return scan }
+        let axApp = AXUIElementCreateApplication(pid)
+        AX.enableWebAccessibility(pid: pid, includeEnhancedUI: host.prefersEnhancedWebAccessibility)
+        let mainWindow: AXUIElement? = AX.attribute(axApp, kAXMainWindowAttribute)
+        var rawWins: AnyObject?
+        scan.axErr = AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &rawWins)
+        if scan.axErr == .apiDisabled {
+            scan.reason = "ax-api-disabled-stale-session"
+            return scan
+        }
+        let allWindows = (rawWins as? [AXUIElement]) ?? []
+        scan.axWinCount = allWindows.count
+        let standard = allWindows.filter { AX.string($0, kAXSubroleAttribute) == kAXStandardWindowSubrole as String }
+        scan.stdWinCount = standard.count
+        var reasons: [String] = []
+        for window in standard {
+            guard let frame = axFrame(window) else { continue }
+            scan.frames.append(frame)
+            _ = AX.enableWebAccessibilityIfNeeded(pid: pid, window: window, preferEnhancedUI: host.prefersEnhancedWebAccessibility)
+            let ready: Bool
+            switch host {
+            case .zcode:
+                ready = ZCodeUI.locate(in: window).composer != nil
+            default:
+                let located = AntigravityIDEUI.locate(in: window, host: host)
+                ready = located.composer != nil || located.modelButton != nil
+            }
+            reasons.append(ready ? "agent-ready" : "app-window")
+        }
+        scan.reason = reasons.isEmpty ? "no-std-wins" : reasons.joined(separator: ",")
+        if let mainWindow, let frame = axFrame(mainWindow), scan.frames.contains(where: { sameFrame($0, frame) }) {
+            scan.mainFrame = frame
+        } else {
+            scan.mainFrame = scan.frames.first
+        }
+        return scan
     }
 
     /// Agent Flow’s mini editor sits above floating level; its ordinary settings window is not an obstruction.
@@ -613,6 +788,8 @@ final class CodexWindowTracker {
         var next = snapshot
         updateForeground(in: &next) // Foreground changes must not wait behind slow composer reads on AX.queue.
 
+        var needsRescanExtra = false
+
         func updateList(_ list: [TaskWindow]) -> [TaskWindow] {
             list.compactMap { window in
                 let infoList = CGWindowListCopyWindowInfo(.optionIncludingWindow, window.id) as? [[String: Any]] ?? []
@@ -628,8 +805,21 @@ final class CodexWindowTracker {
         next.taskWindows = updateList(next.taskWindows)
         next.claudeTaskWindows = updateList(next.claudeTaskWindows)
         next.antigravityTaskWindows = updateList(next.antigravityTaskWindows)
+        for host in Self.additionalHostApps {
+            guard var state = next.additionalHosts[host] else { continue }
+            state.taskWindows = updateList(state.taskWindows)
+            if let id = trackedExtraWindowIDs[host] {
+                if let tracked = state.taskWindows.first(where: { $0.id == id }) {
+                    state.windowFrame = tracked.frame
+                } else {
+                    state.windowFrame = nil
+                    needsRescanExtra = true
+                }
+            }
+            next.additionalHosts[host] = state
+        }
 
-        var needsRescan = false
+        var needsRescan = needsRescanExtra
         if let id = trackedWindowID {
             if let tracked = next.taskWindows.first(where: { $0.id == id }) {
                 next.windowFrame = tracked.frame

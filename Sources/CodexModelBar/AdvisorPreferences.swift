@@ -8,6 +8,7 @@ enum AdvisorPreferences {
     private static let agyBinaryKey = "advisor.agyBinaryPath.v1"
     private static let includeContextKey = "advisor.includeConversationContext.v1"
     private static let progressHistoryKey = "advisor.progressHistory.v1"
+    private static let promptBarDisabledHostsKey = "advisor.promptBarDisabledHosts.v1"
 
     static var evaluationConfig: GeminiTaskConfiguration {
         get {
@@ -15,12 +16,12 @@ enum AdvisorPreferences {
                   let decoded = try? JSONDecoder().decode(GeminiTaskConfiguration.self, from: data) else {
                 return .defaultEvaluation
             }
-            let migrated = GeminiModelAliases.migrateConfiguration(decoded)
+            let migrated = GeminiModelAliases.migrateConfiguration(decoded, isOptimization: false)
             if migrated.didMigrate {
                 if let encoded = try? JSONEncoder().encode(migrated.config) {
                     UserDefaults.standard.set(encoded, forKey: evaluationKey)
                 }
-                Log.info("advisor-prefs migrated retired gemini model to \(migrated.config.model) (\(migrated.config.reasoningLevel.rawValue))")
+                Log.info("advisor-prefs migrated evaluation config model=\(migrated.config.model) effort=\(migrated.config.reasoningLevel.rawValue) timeout-s=\(Int(migrated.config.timeoutSeconds))")
             }
             return migrated.config
         }
@@ -37,12 +38,12 @@ enum AdvisorPreferences {
                   let decoded = try? JSONDecoder().decode(GeminiTaskConfiguration.self, from: data) else {
                 return .defaultOptimization
             }
-            let migrated = GeminiModelAliases.migrateConfiguration(decoded)
+            let migrated = GeminiModelAliases.migrateConfiguration(decoded, isOptimization: true)
             if migrated.didMigrate {
                 if let encoded = try? JSONEncoder().encode(migrated.config) {
                     UserDefaults.standard.set(encoded, forKey: optimizationKey)
                 }
-                Log.info("advisor-prefs migrated retired gemini model to \(migrated.config.model) (\(migrated.config.reasoningLevel.rawValue))")
+                Log.info("advisor-prefs migrated optimization config model=\(migrated.config.model) effort=\(migrated.config.reasoningLevel.rawValue) timeout-s=\(Int(migrated.config.timeoutSeconds))")
             }
             return migrated.config
         }
@@ -68,6 +69,28 @@ enum AdvisorPreferences {
         if let data = try? JSONEncoder().encode(history) {
             defaults.set(data, forKey: progressHistoryKey)
         }
+    }
+
+    /// Which supported apps show the floating prompt bar; all of them until the user turns one off.
+    static var promptBarSettings: PromptBarSettings {
+        get { promptBarSettings(in: .standard) }
+        set { setPromptBarSettings(newValue, in: .standard) }
+    }
+
+    static func promptBarSettings(in defaults: UserDefaults) -> PromptBarSettings {
+        PromptBarSettings(storedValue: defaults.stringArray(forKey: promptBarDisabledHostsKey))
+    }
+
+    static func setPromptBarSettings(_ settings: PromptBarSettings, in defaults: UserDefaults) {
+        if settings.disabledHosts.isEmpty {
+            defaults.removeObject(forKey: promptBarDisabledHostsKey)
+        } else {
+            defaults.set(settings.storedValue, forKey: promptBarDisabledHostsKey)
+        }
+    }
+
+    static func isPromptBarEnabled(for host: TargetHostApp) -> Bool {
+        promptBarSettings.isEnabled(host)
     }
 
     static func migrateIfNeeded() {
@@ -120,5 +143,6 @@ enum AdvisorPreferences {
         UserDefaults.standard.removeObject(forKey: optimizationKey)
         UserDefaults.standard.removeObject(forKey: agyBinaryKey)
         UserDefaults.standard.removeObject(forKey: includeContextKey)
+        UserDefaults.standard.removeObject(forKey: promptBarDisabledHostsKey)
     }
 }

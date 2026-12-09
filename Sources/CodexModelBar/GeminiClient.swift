@@ -306,6 +306,9 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
             finished = true
             finishOnceLock.unlock()
             guard !alreadyFinished else { return }
+            if case .failure(let err) = result, (err as? GeminiClientError) != .cancelled {
+                Log.info("gemini-fail provider=\(request.configuration.provider.rawValue) model=\(modelID) latency-ms=\(Int(Date().timeIntervalSince(started) * 1000)) error=\(err.localizedDescription)")
+            }
             DispatchQueue.main.async {
                 completion(result)
             }
@@ -878,6 +881,18 @@ final class GeminiClient: GeminiCompleting, @unchecked Sendable {
 
     // MARK: - Discovery & Pure Parsers
 
+    /// `agy` reports its own failures, such as a used-up quota, as ordinary answer text that starts
+    /// with "⚠" and still ends the turn with `end_turn`. Returns that notice, or nil for an answer.
+    /// A reply that carries a JSON object is always an answer.
+    static func agyFailureNotice(in reply: String) -> String? {
+        let trimmed = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.unicodeScalars.first == "\u{26A0}",
+              (try? AdvisorPromptBuilder.extractJSONObject(from: trimmed)) == nil else { return nil }
+        // "⚠️" is one Character too, so compare scalars rather than Characters.
+        let message = trimmed.drop { $0.unicodeScalars.first == "\u{26A0}" || $0.isWhitespace }
+        return String(message.prefix(240))
+    }
+
     func probeProxyModelsSync(
         baseURL: String,
         forceRefresh: Bool,
@@ -1345,6 +1360,7 @@ private final class AgyACPWorker: @unchecked Sendable {
     private var activeChunks: [String] = []
     private var activeCharacterCount = 0
     private var activeProgressToken: GeminiRequestToken?
+    private var lastPromptActivityAt: Date?
 
     deinit {
         shutdown()
@@ -1494,8 +1510,14 @@ private final class AgyACPWorker: @unchecked Sendable {
             )
             let text = chunks.joined()
             let elapsed = Date().timeIntervalSince(started)
-            Log.info("gemini-complete transport=agy-acp model=\(resolvedEffectiveModel) warm=\(wasWarm) latency-ms=\(Int(elapsed * 1000)) chars=\(text.count)")
             scheduleIdleShutdown()
+            if let notice = GeminiClient.agyFailureNotice(in: text) {
+                // A failure, not an answer: this is what lets the auto route try its next backend.
+                Log.info("gemini-notice transport=agy-acp model=\(resolvedEffectiveModel) latency-ms=\(Int(elapsed * 1000)) chars=\(text.count)")
+                completion(.failure(GeminiClientError.transportFailed("Antigravity CLI: \(notice)")))
+                return
+            }
+            Log.info("gemini-complete transport=agy-acp model=\(resolvedEffectiveModel) warm=\(wasWarm) latency-ms=\(Int(elapsed * 1000)) chars=\(text.count)")
             completion(.success(GeminiCompletionResponse(
                 text: text,
                 modelUsed: resolvedEffectiveModel,
@@ -1618,6 +1640,7 @@ private final class AgyACPWorker: @unchecked Sendable {
         activeChunks = []
         activeCharacterCount = 0
         activeProgressToken = token
+        lastPromptActivityAt = Date()
         stateLock.unlock()
 
         defer {
@@ -1627,6 +1650,7 @@ private final class AgyACPWorker: @unchecked Sendable {
                 activePromptID = nil
                 activeChunks = []
                 activeProgressToken = nil
+                lastPromptActivityAt = nil
             }
             stateLock.unlock()
         }
@@ -1640,7 +1664,8 @@ private final class AgyACPWorker: @unchecked Sendable {
             ],
             timeout: timeout,
             totalTimeoutForError: totalTimeoutForError,
-            token: token
+            token: token,
+            extendOnStreamActivity: true
         )
 
         stateLock.lock()
@@ -1655,7 +1680,8 @@ private final class AgyACPWorker: @unchecked Sendable {
         params: [String: Any],
         timeout: TimeInterval,
         totalTimeoutForError: TimeInterval,
-        token: GeminiRequestToken
+        token: GeminiRequestToken,
+        extendOnStreamActivity: Bool = false
     ) throws -> [String: Any] {
         guard !token.isCancelled else {
             throw GeminiClientError.cancelled
@@ -1702,11 +1728,49 @@ private final class AgyACPWorker: @unchecked Sendable {
             throw GeminiClientError.transportFailed("Failed writing ACP \(method) request.")
         }
 
-        let waitResult = semaphore.wait(timeout: .now() + max(0.5, timeout))
+        let waitResult: DispatchTimeoutResult
+        let waitStarted = Date()
+        if extendOnStreamActivity {
+            let inactivityWindow = max(0.5, timeout)
+            let ceilingDuration = totalTimeoutForError >= 30
+                ? max(totalTimeoutForError * 3.0, 360.0)
+                : max(inactivityWindow, totalTimeoutForError * 3.0)
+            let hardCeiling = waitStarted.addingTimeInterval(ceilingDuration)
+
+            var loopResult: DispatchTimeoutResult = .timedOut
+            while true {
+                stateLock.lock()
+                let lastActivity = lastPromptActivityAt ?? waitStarted
+                stateLock.unlock()
+
+                let now = Date()
+                let stallDeadline = min(hardCeiling, lastActivity.addingTimeInterval(inactivityWindow))
+                let slice = stallDeadline.timeIntervalSince(now)
+                if slice <= 0 {
+                    loopResult = .timedOut
+                    break
+                }
+                let stepResult = semaphore.wait(timeout: .now() + min(slice, 1.0))
+                if stepResult == .success {
+                    loopResult = .success
+                    break
+                }
+                if token.isCancelled {
+                    popWaiter(id: rpcID)
+                    throw GeminiClientError.cancelled
+                }
+            }
+            waitResult = loopResult
+        } else {
+            waitResult = semaphore.wait(timeout: .now() + max(0.5, timeout))
+        }
         popWaiter(id: rpcID)
 
         if waitResult == .timedOut {
-            throw GeminiClientError.timeout(totalTimeoutForError)
+            let reportedSeconds = extendOnStreamActivity
+                ? max(totalTimeoutForError, Date().timeIntervalSince(waitStarted).rounded())
+                : totalTimeoutForError
+            throw GeminiClientError.timeout(reportedSeconds)
         }
 
         outcomeLock.lock()
@@ -1820,9 +1884,11 @@ private final class AgyACPWorker: @unchecked Sendable {
            activePromptID != nil,
            (activeSessionID == nil || (params["sessionId"] as? String) == activeSessionID || params["sessionId"] == nil) {
             if kind == "agent_thought_chunk" {
-                // Only a heartbeat for the loading bar: reasoning text is never kept or shown.
+                // Only a heartbeat for the loading bar and stall detector: reasoning text is never kept or shown.
+                lastPromptActivityAt = Date()
                 progress = .thought
             } else if kind == "agent_message_chunk", let textPart {
+                lastPromptActivityAt = Date()
                 activeChunks.append(textPart)
                 activeCharacterCount += textPart.count
                 progress = .answer(characters: activeCharacterCount)
@@ -1851,6 +1917,7 @@ private final class AgyACPWorker: @unchecked Sendable {
         activePromptID = nil
         activeChunks = []
         activeProgressToken = nil
+        lastPromptActivityAt = nil
         stateLock.unlock()
 
         let err = GeminiClientError.transportFailed("agy ACP exited unexpectedly (status \(proc.terminationStatus)).")
@@ -1922,6 +1989,7 @@ private final class AgyACPWorker: @unchecked Sendable {
         activePromptID = nil
         activeChunks = []
         activeProgressToken = nil
+        lastPromptActivityAt = nil
         stateLock.unlock()
         return (proc, dir, waiters)
     }

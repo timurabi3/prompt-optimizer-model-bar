@@ -64,6 +64,40 @@ final class AdvisorLoadingBarTests: XCTestCase {
         }
     }
 
+    func testBothFlowsShowAnEstimatedTimeLeftThatCountsDown() throws {
+        let shows: [(String, (AdvisorRunProgress) -> Void)] = [
+            ("Recommend Model", { run in self.coordinator.showRecommendationLoading(anchor: nil, host: .codex, modelName: "Gemini · test", progress: run) }),
+            ("Optimize Prompt", { run in self.coordinator.showOptimizationLoading(anchor: nil, host: .zcode, modelName: "Gemini · test", progress: run) }),
+        ]
+        for (flow, show) in shows {
+            let run = makeRun(thinkSeconds: 20)
+            show(run)
+            run.apply(.sent)
+            let bar = try visibleBar()
+
+            let first = bar.detailCaption
+            let before = try XCTUnwrap(run.progress.remainingSeconds(at: AdvisorRunProgress.now()), flow)
+            runMainLoop(for: 1.2)
+            let after = try XCTUnwrap(run.progress.remainingSeconds(at: AdvisorRunProgress.now()), flow)
+
+            XCTAssertTrue(first.contains("% · ~"), "\(flow): \(first)")
+            XCTAssertTrue(first.hasSuffix("s left"), "\(flow): \(first)")
+            XCTAssertLessThan(after, before - 1.0, "\(flow): the estimate falls with the clock")
+            XCTAssertNotEqual(bar.detailCaption, first, "\(flow): the caption follows it")
+            XCTAssertTrue(bar.accessibilityValueDescription()?.hasSuffix("s left") == true, flow)
+        }
+    }
+
+    func testTheCaptionSaysHowLongTheFinishedRunTook() throws {
+        let run = makeRun()
+        coordinator.showOptimizationLoading(anchor: nil, host: .codex, modelName: "Gemini · test", progress: run)
+        let bar = try visibleBar()
+
+        run.complete()
+
+        XCTAssertTrue(bar.detailCaption.hasPrefix("100% · done in "), bar.detailCaption)
+    }
+
     func testTheBarUsesTheHostAccentOnATrackFromThePopoverTheme() throws {
         coordinator.setTheme(claudeLight)
         coordinator.showOptimizationLoading(anchor: nil, host: .claudeDesktop, modelName: "Gemini · test", progress: makeRun())

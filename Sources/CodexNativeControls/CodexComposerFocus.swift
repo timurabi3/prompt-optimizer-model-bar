@@ -19,6 +19,14 @@ public enum CodexComposerFocus {
               let focused: AXUIElement = CodexAX.attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute)
         else { return false }
         if CFEqual(focused, composer) { return true }
+        // Rich-text contenteditable editors (Lexical/ProseMirror/TipTap) sometimes report
+        // keyboard focus on a child paragraph/text node inside the AXTextArea.
+        var ancestor = CodexAX.parent(focused)
+        for _ in 0..<6 {
+            guard let current = ancestor else { break }
+            if CFEqual(current, composer) { return true }
+            ancestor = CodexAX.parent(current)
+        }
         return [kAXGroupRole as String, kAXWindowRole as String, "AXWebArea"].contains(CodexAX.role(focused))
             && CodexAX.isFocused(composer)
     }

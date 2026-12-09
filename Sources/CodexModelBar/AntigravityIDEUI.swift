@@ -4,7 +4,8 @@ import CoreGraphics
 import CodexModelBarCore
 import CodexNativeControls
 
-/// Accessibility adapter for Google Antigravity IDE (`com.google.antigravity-ide` / `com.google.antigravity`).
+/// Accessibility adapter for Google Antigravity IDE (`com.google.antigravity-ide`)
+/// and standalone Google Antigravity Desktop (`com.google.antigravity`).
 enum AntigravityIDEUI {
     struct Located {
         var composer: AXUIElement?
@@ -12,19 +13,53 @@ enum AntigravityIDEUI {
         var sessionTitle: String?
     }
 
-    /// Locates the active Agent composer (`Message input`), `Select model` button, and conversation title.
-    static func locate(in window: AXUIElement) -> Located {
+    private static let nodeLimit = 12_000
+
+    /// Locates the active Agent composer (`Message input` or `#antigravity.agentSidePanelInputBox`),
+    /// `Select model` button, and conversation title while skipping noisy sidebars and Monaco code editors.
+    static func locate(in window: AXUIElement, host: TargetHostApp = .antigravityIDE) -> Located {
         var located = Located()
+        var composerRank = -1
+
+        // Fast-path: check the currently focused element first if it belongs to this window's Agent composer.
+        var pid: pid_t = 0
+        if AXUIElementGetPid(window, &pid) == .success,
+           let focused: AXUIElement = AX.attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute),
+           let focusedComposer = agentComposerAncestor(of: focused, in: window) {
+            located.composer = focusedComposer
+            composerRank = 4
+            if let nearbyModel = findModelButtonNear(composer: focusedComposer) {
+                located.modelButton = nearbyModel
+            }
+        }
+
         var stack = [window]
         var visited = 0
 
         while let node = stack.popLast() {
             visited += 1
-            if visited > 4_500 { break }
+            if visited > nodeLimit { break }
 
             let role = AX.role(node)
+            let subrole = AX.string(node, kAXSubroleAttribute)
             let desc = AX.string(node, kAXDescriptionAttribute)
             let title = AX.title(node)
+
+            // Skip sidebar navigation and notification toasts so large conversation lists
+            // (especially in standalone Antigravity Desktop) never exhaust the walk budget.
+            if subrole == "AXLandmarkComplementary" { continue }
+            if subrole == "AXLandmarkNavigation" && desc.caseInsensitiveCompare("Sidebar") == .orderedSame {
+                continue
+            }
+            if subrole == "AXLandmarkRegion" && desc.caseInsensitiveCompare("Notifications") == .orderedSame {
+                continue
+            }
+
+            // In Antigravity IDE, skip VS Code's Monaco editor pane so code editors never steal budget or composer match.
+            if host == .antigravityIDE {
+                let domID = AX.string(node, "AXDOMIdentifier")
+                if domID == "workbench.parts.editor" { continue }
+            }
 
             if role == kAXButtonRole as String, located.sessionTitle == nil,
                desc.hasPrefix("Conversation: ") {
@@ -33,22 +68,114 @@ enum AntigravityIDEUI {
             }
 
             if (role == kAXPopUpButtonRole as String || role == kAXButtonRole as String),
-               desc.hasPrefix("Select model") || title.hasPrefix("Select model") {
+               desc.lowercased().hasPrefix("select model") || title.lowercased().hasPrefix("select model") {
                 located.modelButton = node
             }
 
             if role == kAXTextAreaRole as String {
-                if !desc.hasPrefix("The editor is not accessible"),
-                   desc == "Message input" || title == "Message input" {
-                    if AX.isFocused(node) || located.composer == nil {
-                        located.composer = node
-                    }
+                let rank = scoreComposerCandidate(node, desc: desc, title: title)
+                if rank > composerRank {
+                    located.composer = node
+                    composerRank = rank
                 }
+            }
+
+            if located.composer != nil && composerRank >= 3 && located.modelButton != nil && located.sessionTitle != nil {
+                break
             }
 
             stack.append(contentsOf: AX.children(node).reversed())
         }
+
+        // If we located the composer but the model button was missed (or vice versa), scan the composer's card.
+        if let composer = located.composer, located.modelButton == nil {
+            located.modelButton = findModelButtonNear(composer: composer)
+        }
         return located
+    }
+
+    /// Scores an `AXTextArea` candidate for Antigravity's Agent composer (-1 rejects code editors).
+    private static func scoreComposerCandidate(_ node: AXUIElement, desc: String, title: String) -> Int {
+        if desc.hasPrefix("The editor is not accessible") { return -1 }
+        let classes = ((AX.attribute(node, "AXDOMClassList") as [String]?) ?? []).map { $0.lowercased() }
+        if classes.contains("native-edit-context") || classes.contains("inputarea") {
+            return -1
+        }
+        let focusedBoost = AX.isFocused(node) ? 1 : 0
+        if desc.caseInsensitiveCompare("Message input") == .orderedSame
+            || title.caseInsensitiveCompare("Message input") == .orderedSame {
+            return 3 + focusedBoost
+        }
+        if isInsideComposerCard(node) {
+            return 2 + focusedBoost
+        }
+        let placeholder = AX.string(node, "AXPlaceholderValue").lowercased()
+        if placeholder.contains("ask anything") || placeholder.contains("message") || placeholder.contains("prompt") {
+            return 1 + focusedBoost
+        }
+        return -1
+    }
+
+    private static func isInsideComposerCard(_ node: AXUIElement) -> Bool {
+        var current = AX.parent(node)
+        for _ in 0..<8 {
+            guard let ancestor = current else { break }
+            let domID = AX.string(ancestor, "AXDOMIdentifier").lowercased()
+            if domID.contains("agentsidepanelinputbox") || domID.contains("composer") {
+                return true
+            }
+            let classes = ((AX.attribute(ancestor, "AXDOMClassList") as [String]?) ?? []).map { $0.lowercased() }
+            if classes.contains(where: { $0.contains("surface-composer") }) {
+                return true
+            }
+            current = AX.parent(ancestor)
+        }
+        return false
+    }
+
+    private static func agentComposerAncestor(of element: AXUIElement, in window: AXUIElement) -> AXUIElement? {
+        var current: AXUIElement? = element
+        var candidate: AXUIElement?
+        var belongsToWindow = false
+        for _ in 0..<40 {
+            guard let node = current else { break }
+            if CFEqual(node, window) {
+                belongsToWindow = true
+                break
+            }
+            if candidate == nil, AX.role(node) == kAXTextAreaRole as String {
+                let desc = AX.string(node, kAXDescriptionAttribute)
+                let title = AX.title(node)
+                if scoreComposerCandidate(node, desc: desc, title: title) >= 2 {
+                    candidate = node
+                }
+            }
+            current = AX.parent(node)
+        }
+        return belongsToWindow ? candidate : nil
+    }
+
+    private static func findModelButtonNear(composer: AXUIElement) -> AXUIElement? {
+        var current = AX.parent(composer)
+        var card: AXUIElement?
+        for level in 1...8 {
+            guard let ancestor = current else { break }
+            let classes = ((AX.attribute(ancestor, "AXDOMClassList") as [String]?) ?? []).map { $0.lowercased() }
+            if classes.contains(where: { $0.contains("surface-composer") }) {
+                card = ancestor
+                break
+            }
+            if level == 4 { card = ancestor }
+            current = AX.parent(ancestor)
+        }
+        guard let card else { return nil }
+        return AX.first(in: card, limit: 150) { node in
+            let role = AX.role(node)
+            guard role == kAXPopUpButtonRole as String || role == kAXButtonRole as String else { return false }
+            let desc = AX.string(node, kAXDescriptionAttribute).lowercased()
+            let title = AX.title(node).lowercased()
+            return desc.hasPrefix("select model") || title.hasPrefix("select model")
+        }
     }
 
     static func modelButtonLabel(_ button: AXUIElement) -> String {
@@ -57,8 +184,8 @@ enum AntigravityIDEUI {
         return AX.title(button).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func readSelection(in window: AXUIElement, models: [CodexModel]) -> CurrentSelection {
-        guard let btn = locate(in: window).modelButton else {
+    static func readSelection(in window: AXUIElement, host: TargetHostApp = .antigravityIDE, models: [CodexModel]) -> CurrentSelection {
+        guard let btn = locate(in: window, host: host).modelButton else {
             return CurrentSelection(modelID: nil, effort: nil)
         }
         return AntigravityModelParsing.selection(forButtonDescription: modelButtonLabel(btn), among: models)
@@ -67,7 +194,12 @@ enum AntigravityIDEUI {
     static func readConversationContext(near composer: AXUIElement, maxChars: Int) -> String? {
         guard let agentPanel = ConversationExcerpt.ancestor(of: composer, matching: { AX.role($0) == "AXWebArea" })
         else { return nil }
-        return ConversationExcerpt.read(from: agentPanel, excluding: composer, maxChars: maxChars)
+        return ConversationExcerpt.read(
+            from: agentPanel,
+            excluding: composer,
+            maxChars: maxChars,
+            skippingSubroles: ["AXLandmarkNavigation", "AXLandmarkComplementary"]
+        )
     }
 
     static func popupMenuItems(for modelButton: AXUIElement) -> [AXUIElement] {
@@ -106,6 +238,7 @@ final class AntigravityIDEModelSwitcher {
     private(set) var isBusy = false
 
     func apply(
+        host: TargetHostApp = .antigravityIDE,
         modelID: String?,
         effort: String?,
         allModels: [CodexModel],
@@ -114,7 +247,7 @@ final class AntigravityIDEModelSwitcher {
         completion: @escaping (Result) -> Void
     ) {
         guard !isBusy else {
-            completion(.failed("Another Antigravity IDE switch is in progress"))
+            completion(.failed("Another \(host.displayName) switch is in progress"))
             return
         }
         isBusy = true
@@ -123,6 +256,7 @@ final class AntigravityIDEModelSwitcher {
 
         AX.enqueueAction {
             let outcome = Self.performApply(
+                host: host,
                 targetModelID: modelID,
                 targetEffort: effort,
                 allModels: allModels,
@@ -139,6 +273,7 @@ final class AntigravityIDEModelSwitcher {
     }
 
     private static func performApply(
+        host: TargetHostApp,
         targetModelID: String?,
         targetEffort: String?,
         allModels: [CodexModel],
@@ -148,19 +283,21 @@ final class AntigravityIDEModelSwitcher {
         started: TimeInterval
     ) -> Result {
         guard !Keyboard.userInteracted(since: started) else { return .cancelledForTyping }
-        AX.enableWebAccessibility(pid: pid)
+        AX.enableWebAccessibility(pid: pid, includeEnhancedUI: host.prefersEnhancedWebAccessibility)
 
         if let windowBounds {
             CodexWindowTracker.raise(windowAt: windowBounds, pid: pid)
         }
         guard CodexInputFocus.activate(antigravityApp, canFocus: { !Keyboard.userInteracted(since: started) }) else {
-            return fail("Could not activate Antigravity IDE")
+            return fail("Could not activate \(host.displayName)")
         }
         guard let window = DesktopPromptBridge.targetWindow(pid: pid, matching: windowBounds) else {
-            return fail("No Antigravity IDE window available")
+            return fail("No \(host.displayName) window available")
         }
-        guard let modelButton = AntigravityIDEUI.locate(in: window).modelButton else {
-            return fail("Antigravity model selector button not found")
+        _ = AX.enableWebAccessibilityIfNeeded(pid: pid, window: window, preferEnhancedUI: host.prefersEnhancedWebAccessibility)
+        guard let modelButton = AntigravityIDEUI.locate(in: window, host: host).modelButton
+            ?? CodexControlWait.poll(timeout: 0.8, { AntigravityIDEUI.locate(in: window, host: host).modelButton }) else {
+            return fail("\(host.shortLabel) model selector button not found")
         }
 
         let initialSelection = AntigravityModelParsing.selection(
@@ -189,7 +326,7 @@ final class AntigravityIDEModelSwitcher {
             AntigravityModelParsing.menuItemMatches(menuTitle: AX.title(item), model: targetModel)
         }) else {
             closePopupIfOpen(button: modelButton)
-            return fail("\(targetModel.displayName) is unavailable in Antigravity IDE")
+            return fail("\(targetModel.displayName) is unavailable in \(host.displayName)")
         }
 
         // Determine desired effort: explicit request -> or if only switching models and target supports >1 efforts, press item or preserve effort if requested.
@@ -239,7 +376,7 @@ final class AntigravityIDEModelSwitcher {
         }
 
         _ = CodexControlWait.until(timeout: 1.2) {
-            guard let btn = AntigravityIDEUI.locate(in: window).modelButton else { return false }
+            guard let btn = AntigravityIDEUI.locate(in: window, host: host).modelButton else { return false }
             let sel = AntigravityModelParsing.selection(forButtonDescription: AntigravityIDEUI.modelButtonLabel(btn), among: allModels)
             guard sel.modelID == resolvedModelID else { return false }
             if let desiredEffort, targetModel.supportedEfforts.contains(desiredEffort) {
@@ -249,15 +386,15 @@ final class AntigravityIDEModelSwitcher {
         }
         closePopupIfOpen(button: modelButton)
 
-        let finalButton = AntigravityIDEUI.locate(in: window).modelButton ?? modelButton
+        let finalButton = AntigravityIDEUI.locate(in: window, host: host).modelButton ?? modelButton
         let finalSelection = AntigravityModelParsing.selection(
             forButtonDescription: AntigravityIDEUI.modelButtonLabel(finalButton),
             among: allModels
         )
         guard finalSelection.modelID == resolvedModelID else {
-            return fail("Antigravity IDE did not switch to \(targetModel.displayName)")
+            return fail("\(host.displayName) did not switch to \(targetModel.displayName)")
         }
-        Log.info("antigravity-model-switch result model=\(finalSelection.modelID ?? "none") effort=\(finalSelection.effort ?? "none")")
+        Log.info("antigravity-model-switch host=\(host.rawValue) result model=\(finalSelection.modelID ?? "none") effort=\(finalSelection.effort ?? "none")")
         return .switched(finalSelection)
     }
 

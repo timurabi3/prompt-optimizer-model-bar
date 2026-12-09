@@ -5,7 +5,7 @@ import CodexNativeControls
 import ImageIO
 
 /// Extracts active workspace/tab context and non-text attachments (images & file chips)
-/// from macOS Accessibility trees of Antigravity IDE, OpenAI Codex Desktop, and Claude Desktop.
+/// from macOS Accessibility trees of Antigravity IDE, Antigravity, zCode, OpenAI Codex Desktop, and Claude Desktop.
 enum AttachmentExtractor {
     private static let maxLocalFileBytes = 20 * 1024 * 1024
     private static let maxVisionEdge = 1280
@@ -24,8 +24,23 @@ enum AttachmentExtractor {
 
     static func extractWorkspaceContext(host: TargetHostApp, window: AXUIElement) -> String? {
         switch host {
-        case .antigravityIDE:
-            let title = AX.title(window)
+        case .zcode:
+            return ZCodeUI.workspaceContext(from: ZCodeUI.locate(in: window).workspaceButton)
+
+        case .antigravityIDE, .antigravity:
+            let title = AX.title(window).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !title.hasSuffix("..."), !title.hasSuffix("…"),
+               let parsed = PromptMediaHelpers.parseAntigravityWorkspaceContext(windowTitle: title), !parsed.isEmpty {
+                return parsed
+            }
+            // Standalone Antigravity Desktop truncates AXWindow titles with `...` while AXWebArea carries the full title.
+            if let webAreaTitle = AX.all(in: window, limit: 80, where: { AX.role($0) == "AXWebArea" })
+                .map({ AX.title($0).trimmingCharacters(in: .whitespacesAndNewlines) })
+                .first(where: { !$0.isEmpty }),
+               let parsed = PromptMediaHelpers.parseAntigravityWorkspaceContext(windowTitle: webAreaTitle),
+               !parsed.isEmpty {
+                return parsed
+            }
             if let parsed = PromptMediaHelpers.parseAntigravityWorkspaceContext(windowTitle: title), !parsed.isEmpty {
                 return parsed
             }
@@ -123,7 +138,12 @@ enum AttachmentExtractor {
             }
             let classes = ((AX.attribute(parent, "AXDOMClassList") as [String]?) ?? []).map { $0.lowercased() }
             switch host {
-            case .antigravityIDE:
+            case .zcode:
+                // zCode's composer card (`rounded-2xl bg-input`) holds the staged files and the toolbar.
+                if classes.contains("bg-input") {
+                    return parent
+                }
+            case .antigravityIDE, .antigravity:
                 if classes.contains(where: { $0.contains("surface-composer") }) {
                     if classes.contains(where: { $0.contains("surface-composer-card") }) {
                         return parent
@@ -150,7 +170,7 @@ enum AttachmentExtractor {
         composer: AXUIElement
     ) -> AXUIElement? {
         switch host {
-        case .antigravityIDE:
+        case .antigravityIDE, .antigravity, .zcode:
             return ConversationExcerpt.ancestor(of: composer, matching: { AX.role($0) == "AXWebArea" })
         case .codex:
             return ConversationExcerpt.ancestor(of: composer, matching: { node in

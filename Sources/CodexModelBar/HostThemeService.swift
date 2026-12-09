@@ -24,18 +24,21 @@ final class HostThemeService {
         home.appendingPathComponent(".codex/config.toml")
     }
 
-    private var antigravityVSCDBURLs: [URL] {
-        [
-            home.appendingPathComponent("Library/Application Support/Antigravity IDE/User/globalStorage/state.vscdb"),
-            home.appendingPathComponent("Library/Application Support/Antigravity/User/globalStorage/state.vscdb"),
-        ]
+    /// Each Antigravity app keeps its own VS Code profile; the IDE's is read first for the IDE and the app's first for the app.
+    private func antigravityProfileDirectories(for host: TargetHostApp) -> [String] {
+        host == .antigravity ? ["Antigravity", "Antigravity IDE"] : ["Antigravity IDE", "Antigravity"]
     }
 
-    private var antigravitySettingsURLs: [URL] {
-        [
-            home.appendingPathComponent("Library/Application Support/Antigravity IDE/User/settings.json"),
-            home.appendingPathComponent("Library/Application Support/Antigravity/User/settings.json"),
-        ]
+    private func antigravityVSCDBURLs(for host: TargetHostApp) -> [URL] {
+        antigravityProfileDirectories(for: host).map {
+            home.appendingPathComponent("Library/Application Support/\($0)/User/globalStorage/state.vscdb")
+        }
+    }
+
+    private func antigravitySettingsURLs(for host: TargetHostApp) -> [URL] {
+        antigravityProfileDirectories(for: host).map {
+            home.appendingPathComponent("Library/Application Support/\($0)/User/settings.json")
+        }
     }
 
     init() {
@@ -125,15 +128,17 @@ final class HostThemeService {
         case .claudeDesktop:
             let data = try? Data(contentsOf: claudeConfigURL)
             resolved = HostThemeResolver.resolveClaudeTheme(configJSON: data, systemIsDark: systemIsDark)
-        case .antigravityIDE:
-            let colorData = Self.readAntigravityColorThemeJSON(dbURLs: antigravityVSCDBURLs)
-            let settingsData = Self.firstExistingData(in: antigravitySettingsURLs)
+        case .antigravityIDE, .antigravity:
+            let colorData = Self.readAntigravityColorThemeJSON(dbURLs: antigravityVSCDBURLs(for: host))
+            let settingsData = Self.firstExistingData(in: antigravitySettingsURLs(for: host))
             resolved = HostThemeResolver.resolveAntigravityTheme(
-                targetHost: .antigravityIDE,
+                targetHost: host,
                 settingsJSON: settingsData,
                 colorThemeDataJSON: colorData,
                 systemIsDark: systemIsDark
             )
+        case .zcode:
+            resolved = HostThemeResolver.resolveSystemTheme(host: .zcode, systemIsDark: systemIsDark)
         }
 
         switch override {
@@ -162,14 +167,16 @@ final class HostThemeService {
             return [codexConfigURL.path]
         case .claudeDesktop:
             return [claudeConfigURL.path]
-        case .antigravityIDE:
+        case .antigravityIDE, .antigravity:
             var paths: [String] = []
-            for dbURL in antigravityVSCDBURLs {
+            for dbURL in antigravityVSCDBURLs(for: host) {
                 paths.append(dbURL.path)
                 paths.append(dbURL.path + "-wal")
             }
-            paths.append(contentsOf: antigravitySettingsURLs.map(\.path))
+            paths.append(contentsOf: antigravitySettingsURLs(for: host).map(\.path))
             return paths
+        case .zcode:
+            return []
         }
     }
 

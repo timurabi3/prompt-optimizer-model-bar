@@ -4,26 +4,43 @@ import Foundation
 public enum TargetHostApp: String, Codable, Equatable, Hashable, CaseIterable, Sendable {
     case codex
     case claudeDesktop
+    /// Antigravity IDE (`com.google.antigravity-ide`).
     case antigravityIDE
+    /// The standalone Antigravity app (`com.google.antigravity`), tracked separately from the IDE.
+    case antigravity
+    /// zCode, the GLM coding agent desktop app (`dev.zcode.app`).
+    case zcode
 
     public var bundleID: String {
         switch self {
         case .codex: return "com.openai.codex"
         case .claudeDesktop: return "com.anthropic.claudefordesktop"
         case .antigravityIDE: return "com.google.antigravity-ide"
+        case .antigravity: return "com.google.antigravity"
+        case .zcode: return "dev.zcode.app"
         }
     }
 
-    public var bundleIDs: [String] {
-        switch self {
-        case .codex: return ["com.openai.codex"]
-        case .claudeDesktop: return ["com.anthropic.claudefordesktop"]
-        case .antigravityIDE: return ["com.google.antigravity-ide", "com.google.antigravity"]
-        }
-    }
+    public var bundleIDs: [String] { [bundleID] }
 
     public var supportsSpeedControl: Bool {
         self == .codex
+    }
+
+    /// Antigravity IDE and Antigravity share one Agent panel (`Message input`, `Select model`) and one model catalog.
+    public var usesAntigravityAgentPanel: Bool {
+        self == .antigravityIDE || self == .antigravity
+    }
+
+    /// Standalone Google Antigravity Desktop 2.0 ignores `AXManualAccessibility` alone and requires
+    /// `AXEnhancedUserInterface` on its Electron application element before Chromium publishes `AXWebArea`.
+    public var prefersEnhancedWebAccessibility: Bool {
+        self == .antigravity
+    }
+
+    /// The host whose model catalog and benchmark profiles apply to this app.
+    public var catalogHost: TargetHostApp {
+        self == .antigravity ? .antigravityIDE : self
     }
 
     public var displayName: String {
@@ -31,6 +48,8 @@ public enum TargetHostApp: String, Codable, Equatable, Hashable, CaseIterable, S
         case .codex: return "OpenAI Codex"
         case .claudeDesktop: return "Claude Code"
         case .antigravityIDE: return "Antigravity IDE"
+        case .antigravity: return "Antigravity"
+        case .zcode: return "zCode (GLM)"
         }
     }
 
@@ -38,8 +57,52 @@ public enum TargetHostApp: String, Codable, Equatable, Hashable, CaseIterable, S
         switch self {
         case .codex: return "Codex"
         case .claudeDesktop: return "Claude Code"
-        case .antigravityIDE: return "Antigravity"
+        case .antigravityIDE: return "Antigravity IDE"
+        case .antigravity: return "Antigravity"
+        case .zcode: return "zCode"
         }
+    }
+
+    /// Label of this app's prompt bar switch in Settings.
+    public var promptBarSettingTitle: String {
+        switch self {
+        case .codex: return "Codex"
+        case .claudeDesktop: return "Claude"
+        case .antigravityIDE: return "Antigravity IDE"
+        case .antigravity: return "Antigravity"
+        case .zcode: return "zCode (GLM)"
+        }
+    }
+}
+
+/// Which supported apps show the floating prompt bar. Every app is on until the user turns it off,
+/// so an app added later starts enabled and an unreadable saved value never hides a bar.
+public struct PromptBarSettings: Equatable, Sendable {
+    public private(set) var disabledHosts: Set<TargetHostApp>
+
+    public init(disabledHosts: Set<TargetHostApp> = []) {
+        self.disabledHosts = disabledHosts
+    }
+
+    public func isEnabled(_ host: TargetHostApp) -> Bool {
+        !disabledHosts.contains(host)
+    }
+
+    public mutating func setEnabled(_ enabled: Bool, for host: TargetHostApp) {
+        if enabled {
+            disabledHosts.remove(host)
+        } else {
+            disabledHosts.insert(host)
+        }
+    }
+
+    /// Stored as the raw values of the disabled apps; unknown values are ignored.
+    public var storedValue: [String] {
+        disabledHosts.map(\.rawValue).sorted()
+    }
+
+    public init(storedValue: [String]?) {
+        self.init(disabledHosts: Set((storedValue ?? []).compactMap(TargetHostApp.init(rawValue:))))
     }
 }
 

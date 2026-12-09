@@ -27,10 +27,15 @@ final class AdvisorService: @unchecked Sendable {
             overrideURL: databaseOverrideURL
         )
         let messages = AdvisorPromptBuilder.buildEvaluationMessages(snapshot: snapshot, catalog: catalog)
+        var effectiveConfig = configuration
+        effectiveConfig.timeoutSeconds = configuration.effectiveTimeoutSeconds(
+            promptCharacterCount: snapshot.promptText.count + (snapshot.conversationContext?.count ?? 0),
+            isOptimization: false
+        )
         let request = GeminiCompletionRequest(
             systemPrompt: messages.system,
             userPrompt: messages.user,
-            configuration: configuration,
+            configuration: effectiveConfig,
             temperature: 0.1,
             expectJSON: true
         )
@@ -65,10 +70,15 @@ final class AdvisorService: @unchecked Sendable {
             promptText: snapshot.promptText
         )
         let messages = AdvisorPromptBuilder.buildOptimizationMessages(snapshot: snapshot)
+        var effectiveConfig = configuration
+        effectiveConfig.timeoutSeconds = configuration.effectiveTimeoutSeconds(
+            promptCharacterCount: snapshot.promptText.count + (snapshot.conversationContext?.count ?? 0),
+            isOptimization: true
+        )
         let request = GeminiCompletionRequest(
             systemPrompt: messages.system,
             userPrompt: messages.user,
-            configuration: configuration,
+            configuration: effectiveConfig,
             temperature: 0.2,
             expectJSON: true,
             images: selectedAttachments.visionImages
