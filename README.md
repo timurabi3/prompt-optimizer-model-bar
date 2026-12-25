@@ -177,6 +177,16 @@ Configure **Model Evaluation** (`Recommend Model`) and **Prompt Optimization** (
 
 ---
 
+## Install (one-liner)
+
+Downloads the latest universal macOS release into `/Applications`, clears Gatekeeper quarantine, and launches it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/timurabi3/prompt-optimizer-model-bar/main/install.sh | bash
+```
+
+Or download [`PromptOptimizerModelBar-macOS-universal.dmg`](https://github.com/timurabi3/prompt-optimizer-model-bar/releases/latest/download/PromptOptimizerModelBar-macOS-universal.dmg) directly from [Releases](https://github.com/timurabi3/prompt-optimizer-model-bar/releases/latest).
+
 ## Quick Start (Build from Source)
 
 Requirements: **macOS 13 or later**, **Xcode Command Line Tools** (`xcode-select --install`), and at least one supported host app (**Claude Desktop**, **Antigravity IDE**, **Antigravity**, **zCode**, or **OpenAI Codex**).
