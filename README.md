@@ -179,9 +179,11 @@ Configure **Model Evaluation** (`Recommend Model`) and **Prompt Optimization** (
 
 ## Install (one-liner)
 
-Downloads the latest universal macOS release into `/Applications`, clears Gatekeeper quarantine, and launches it:
-
 ```bash
+# Homebrew
+brew install --cask timurabi3/tap/model-bar
+
+# Or curl (no Homebrew required)
 curl -fsSL https://raw.githubusercontent.com/timurabi3/prompt-optimizer-model-bar/main/install.sh | bash
 ```
 
