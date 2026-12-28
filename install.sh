@@ -13,8 +13,8 @@ fi
 
 APP_BASE="Codex Model Bar.app"
 BUNDLE_ID="com.ethansk.codex-model-bar"
-FALLBACK_URL="https://github.com/${REPO}/releases/download/v1.2.96/${ASSET}"
-FALLBACK_SHA256="bf73a561db46d9b1b36a3e14502457be635f7ff2b28e1a8ba3bf52c7478971a9"
+FALLBACK_URL="https://github.com/${REPO}/releases/download/v1.2.98/${ASSET}"
+FALLBACK_SHA256="5e776b7b0c242f3e444a56426b07ca0f2dc05c4301e0a435aaf3bb3ae2dd7170"
 fail() { printf '%s\n' "$1" >&2; exit 1; }
 
 # Only replace a known copy of this app. A folder with the same name is not
