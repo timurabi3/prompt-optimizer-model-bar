@@ -93,7 +93,8 @@ final class AdvisorPopoverCoordinator {
     private var currentRecommendation: ModelRecommendation?
     private var currentOptimization: PromptOptimizationResult?
     private var currentSnapshot: PromptSnapshot?
-    private var hasReplacedCurrentDraft = false
+    private var appliedDraft: (original: String, replacement: String)?
+    private var draftAwaitingConfirmation: String?
     private var latestRequest = 0
     private var isHiddenForHost = false
 
@@ -158,6 +159,11 @@ final class AdvisorPopoverCoordinator {
         panel?.orderOut(nil)
         panel = nil
         activeMode = nil
+        currentSnapshot = nil
+        currentRecommendation = nil
+        currentOptimization = nil
+        appliedDraft = nil
+        draftAwaitingConfirmation = nil
     }
 
     /// Puts the popover away while its app is not in front; `showAgainIfHidden` brings it back.
@@ -424,7 +430,8 @@ final class AdvisorPopoverCoordinator {
     ) {
         currentOptimization = result
         currentSnapshot = snapshot
-        hasReplacedCurrentDraft = false
+        appliedDraft = nil
+        draftAwaitingConfirmation = nil
 
         presentPanel(mode: .optimization, allowsKeyFocus: true, anchor: anchor, size: CGSize(width: 560, height: 420)) { root in
             let header = makeHeader(
@@ -456,7 +463,7 @@ final class AdvisorPopoverCoordinator {
             scrollView.documentView = textView
             self.editorTextView = textView
 
-            let warning = makeLabel("", size: 11, color: .systemOrange, wraps: true)
+            let warning = makeLabel("", size: 12, color: .labelColor, wraps: true)
             warning.isHidden = true
             self.warningLabel = warning
 
@@ -485,30 +492,13 @@ final class AdvisorPopoverCoordinator {
 
             let applyTitle = applyDraftTitle(for: snapshot.host)
             let replaceBtn = makeButton(title: applyTitle, style: .primary) { [weak self] in
-                self?.triggerReplaceDraft(force: false)
+                self?.triggerReplaceDraft()
             }
             replaceBtn.toolTip = "Replace the unsent draft in \(snapshot.host.displayName) without submitting"
             self.replaceButton = replaceBtn
 
             let restoreBtn = makeButton(title: "Restore Original", style: .secondary) { [weak self] in
-                guard let self, let snap = self.currentSnapshot else { return }
-                self.restoreButton?.isEnabled = false
-                self.onReplaceDraft?(snap.promptText, snap, true) { outcome in
-                    switch outcome {
-                    case .replaced:
-                        self.hasReplacedCurrentDraft = false
-                        self.replaceButton?.title = self.applyDraftTitle(for: snap.host)
-                        self.replaceButton?.isEnabled = true
-                        self.restoreButton?.isHidden = true
-                        self.warningLabel?.isHidden = true
-                    case .failed(let msg), .draftChanged(let msg):
-                        self.restoreButton?.isEnabled = true
-                        self.warningLabel?.stringValue = msg
-                        self.warningLabel?.isHidden = false
-                    case .cancelledForTyping:
-                        self.restoreButton?.isEnabled = true
-                    }
-                }
+                self?.restoreDraft()
             }
             restoreBtn.isHidden = true
             self.restoreButton = restoreBtn
@@ -560,8 +550,37 @@ final class AdvisorPopoverCoordinator {
         "Apply to \(host.shortLabel)"
     }
 
-    private func triggerReplaceDraft(force: Bool) {
-        guard let snap = currentSnapshot else { return }
+    private func restoreDraft() {
+        guard var expected = currentSnapshot, let appliedDraft, let panel else { return }
+        // Only undo the text we actually applied. The review editor can change independently.
+        expected.promptText = appliedDraft.replacement
+        let ticket = latestRequest
+        restoreButton?.isEnabled = false
+        warningLabel?.isHidden = true
+        onReplaceDraft?(appliedDraft.original, expected, false) { [weak self, weak panel] result in
+            guard let self, let panel, self.panel === panel, self.isCurrentRequest(ticket) else { return }
+            self.restoreButton?.isEnabled = true
+            switch result {
+            case .replaced:
+                self.currentSnapshot?.promptText = appliedDraft.original
+                self.appliedDraft = nil
+                self.replaceButton?.title = self.applyDraftTitle(for: expected.host)
+                self.replaceButton?.isEnabled = true
+                self.restoreButton?.isHidden = true
+                return
+            case .draftChanged:
+                self.warningLabel?.stringValue = "The draft changed after Apply. Restore skipped to keep your newer edits."
+            case .cancelledForTyping:
+                self.warningLabel?.stringValue = "You were typing. Try Restore Original again when ready."
+            case .failed(let message):
+                self.warningLabel?.stringValue = message
+            }
+            self.warningLabel?.isHidden = false
+        }
+    }
+
+    private func triggerReplaceDraft() {
+        guard var snap = currentSnapshot, let panel else { return }
         let editedText = editorTextView?.string ?? currentOptimization?.optimizedPrompt ?? ""
         guard !editedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         replaceButton?.isEnabled = false
@@ -569,24 +588,26 @@ final class AdvisorPopoverCoordinator {
         warningLabel?.isHidden = true
 
         let applyTitle = applyDraftTitle(for: snap.host)
-        let forceReplace = force || (replaceButton?.tag == 1)
-        onReplaceDraft?(editedText, snap, forceReplace) { [weak self] result in
-            guard let self else { return }
+        // Each Overwrite confirms just the draft that triggered its warning, once.
+        if let draftAwaitingConfirmation { snap.promptText = draftAwaitingConfirmation }
+        draftAwaitingConfirmation = nil
+        let ticket = latestRequest
+        onReplaceDraft?(editedText, snap, false) { [weak self, weak panel] result in
+            guard let self, let panel, self.panel === panel, self.isCurrentRequest(ticket) else { return }
             switch result {
-            case .replaced:
-                self.hasReplacedCurrentDraft = true
-                self.replaceButton?.tag = 0
+            case .replaced(let previousText):
+                self.appliedDraft = (original: previousText, replacement: editedText)
                 self.replaceButton?.title = "Applied to \(snap.host.shortLabel) ✓"
                 self.replaceButton?.isEnabled = false
                 self.restoreButton?.isHidden = false
                 self.restoreButton?.isEnabled = true
                 self.warningLabel?.isHidden = true
-            case .draftChanged:
+            case .draftChanged(let currentText):
+                self.draftAwaitingConfirmation = currentText
                 let overwriteTitle = "Overwrite in \(snap.host.shortLabel)"
-                self.replaceButton?.tag = 1
                 self.replaceButton?.title = overwriteTitle
                 self.replaceButton?.isEnabled = true
-                self.warningLabel?.stringValue = "The prompt in the composer was modified since optimization started. Click '\(overwriteTitle)' to replace anyway."
+                self.warningLabel?.stringValue = "Your draft changed. Choose ‘\(overwriteTitle)’ to replace the current draft."
                 self.warningLabel?.isHidden = false
             case .cancelledForTyping:
                 self.replaceButton?.title = applyTitle

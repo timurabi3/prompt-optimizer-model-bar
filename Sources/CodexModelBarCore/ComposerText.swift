@@ -17,9 +17,9 @@ public enum ComposerText {
         return onlyAdded(typed, before: before, after: after) ? .remaining : .unverified
     }
 
-    /// Removes zero-width characters inserted by rich-text editors (ProseMirror, Lexical, TipTap).
+    /// Removes editor markers while retaining joiners used in emoji and written languages.
     public static func stripInvisibleCharacters(_ text: String) -> String {
-        let invisible: Set<UnicodeScalar> = ["\u{200B}", "\u{200C}", "\u{200D}", "\u{FEFF}"]
+        let invisible: Set<UnicodeScalar> = ["\u{200B}", "\u{FEFF}"]
         var result = String.UnicodeScalarView()
         result.reserveCapacity(text.unicodeScalars.count)
         for scalar in text.unicodeScalars where !invisible.contains(scalar) {
@@ -30,7 +30,7 @@ public enum ComposerText {
 
     /// Normalizes editor-induced formatting differences (`\r\n`, NBSP, zero-width markers,
     /// trailing per-line spaces, and collapsed blank lines from `<p>` boundaries) for safe
-    /// before/after draft verification without accepting missing or truncated text.
+    /// post-paste verification. Use matchesOriginalDraft before modifying a composer.
     public static func normalizeForDraftComparison(_ text: String) -> String {
         let cleaned = stripInvisibleCharacters(text)
             .replacingOccurrences(of: "\r\n", with: "\n")
@@ -47,6 +47,15 @@ public enum ComposerText {
             }
             .filter { !$0.isEmpty }
         return lines.joined(separator: "\n")
+    }
+
+    /// Before editing, only tolerate line-ending conversions. Blank lines, trailing spaces,
+    /// nonbreaking spaces and joiners can all be deliberate edits.
+    public static func matchesOriginalDraft(live: String, expected: String) -> Bool {
+        func lineEndings(_ value: String) -> String {
+            value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        }
+        return live == expected || lineEndings(live) == lineEndings(expected)
     }
 
     /// True when the live composer text matches `expected` after normalizing rich-text editor

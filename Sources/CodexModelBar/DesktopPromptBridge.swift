@@ -361,9 +361,33 @@ enum DesktopPromptBridge {
             return .failed("Could not locate the active prompt composer")
         }
 
-        let currentText = readFullComposerText(composer)
+        let unreadable = DraftReplaceResult.failed("Could not verify the current draft. Check the composer and try again.")
+        let moved = DraftReplaceResult.failed("The active composer changed. Review the draft and try again.")
+        let clipboardChanged = DraftReplaceResult.failed("The clipboard changed. Check the draft before trying again.")
+
+        // A missing AX value is not proof of an empty composer. Preserve the actual text for undo.
+        func readDraft(_ field: AXUIElement) -> String? {
+            let value: String? = AX.attribute(field, kAXValueAttribute)
+            let count: Int? = AX.attribute(field, kAXNumberOfCharactersAttribute)
+            if let value, count == 0,
+               ClaudeModelParsing.cleanComposerText(value: value, title: AX.title(field),
+                                                     placeholder: AX.string(field, "AXPlaceholderValue")).isEmpty {
+                return ""
+            }
+            guard let count, count > (value?.utf16.count ?? 0) else { return value }
+            guard count <= 200_000 else { return nil }
+            if let text = readStringForRange(field, length: count), text.utf16.count == count {
+                return text
+            }
+            let paragraphs = AX.all(in: field, limit: 300) { AX.role($0) == kAXStaticTextRole as String }
+                .map { AX.string($0, kAXValueAttribute) }
+                .joined(separator: "\n")
+            return paragraphs.utf16.count == count ? paragraphs : nil
+        }
+
+        guard let currentText = readDraft(composer) else { return unreadable }
         if !force, let expectedOriginal,
-           !ComposerText.matchesReplacedDraft(live: currentText, expected: expectedOriginal) {
+           !ComposerText.matchesOriginalDraft(live: currentText, expected: expectedOriginal) {
             return .draftChanged(currentText: currentText)
         }
 
@@ -375,99 +399,91 @@ enum DesktopPromptBridge {
             return Keyboard.userInteracted(since: started) ? .cancelledForTyping : .failed("Could not focus prompt input")
         }
 
-        func currentLiveText() -> String {
-            let direct = readFullComposerText(composer)
-            if !direct.isEmpty { return direct }
-            // Re-locate once if a React/Lexical host remounted the composer element on paste.
-            if let fresh = locateComposerOnce(in: window, host: host, pid: pid, models: models) {
-                return readFullComposerText(fresh)
-            }
-            return direct
+        func liveComposer() -> AXUIElement? {
+            locateComposerOnce(in: window, host: host, pid: pid, models: models)
+                ?? locateFallbackComposer(in: window, pid: pid, host: host)
         }
 
+        // Even a confirmed overwrite is for one specific field and one observed value.
+        // Recheck after focus changes, selection delays and verification timeouts.
+        func interruption(clipboard: Int? = nil, requireFocus: Bool = true) -> DraftReplaceResult? {
+            guard !Keyboard.userInteracted(since: started) else { return .cancelledForTyping }
+            guard let live = liveComposer(), CFEqual(live, composer) else { return moved }
+            guard let text = readDraft(live) else { return unreadable }
+            guard text == currentText else { return .draftChanged(currentText: text) }
+            guard AX.keyboardOwnerPID() == pid,
+                  !requireFocus || AX.isFocused(live) || CodexUI.composerHasFocus(live, pid: pid) else { return moved }
+            if let clipboard, !ownsPasteboard(clipboard, text: newText) { return clipboardChanged }
+            return Keyboard.userInteracted(since: started) ? .cancelledForTyping : nil
+        }
+
+        func verified(within timeout: TimeInterval) -> Bool {
+            CodexControlWait.until(timeout: timeout) {
+                guard let field = liveComposer(), let text = readDraft(field) else { return false }
+                if newText.isEmpty { return CFEqual(field, composer) && text.isEmpty }
+                // Hosts can normalize pasted paragraphs. Never mistake the unchanged prior draft for success.
+                if text == currentText { return ComposerText.matchesOriginalDraft(live: text, expected: newText) }
+                return ComposerText.matchesReplacedDraft(live: text, expected: newText)
+            }
+        }
+
+        if let stop = interruption() { return stop }
         let selectAllKey = letterKeyCode("a", flags: .maskCommand) ?? 0
         if newText.isEmpty {
-            if currentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Log.info("draft-replace host=\(host.rawValue) already-empty")
-                return .replaced(previousText: currentText)
-            }
+            if currentText.isEmpty { return .replaced(previousText: currentText) }
             guard Keyboard.pressUnlessInteracted(selectAllKey, flags: .maskCommand, pid: pid, since: started) else {
                 return .cancelledForTyping
             }
             usleep(75_000)
+            if let stop = interruption() { return stop }
             guard Keyboard.pressUnlessInteracted(Keyboard.backspace, pid: pid, since: started) else {
                 return .cancelledForTyping
             }
-            var cleared = CodexControlWait.until(timeout: 0.8) {
-                ComposerText.normalizeForDraftComparison(currentLiveText()).isEmpty
-            }
-            if !cleared {
+            if !verified(within: 0.8) {
+                if let stop = interruption() { return stop }
                 let status = AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, "" as CFString)
-                if status == .success {
-                    cleared = CodexControlWait.until(timeout: 0.35) {
-                        ComposerText.normalizeForDraftComparison(currentLiveText()).isEmpty
-                    }
+                guard status == .success, verified(within: 0.35) else {
+                    return .failed("Could not verify cleared prompt text in \(host.shortLabel)")
                 }
             }
-            guard cleared else {
-                return .failed("Could not verify cleared prompt text in \(host.shortLabel)")
-            }
-            Log.info("draft-replace host=\(host.rawValue) before-chars=\(currentText.count) after-chars=0")
             return .replaced(previousText: currentText)
         }
 
         let snapshot = capturePasteboard()
-        let changeCountAfterWrite = writePasteboardString(newText)
+        if let stop = interruption() { return stop }
+        guard let revision = stageDraft(newText, replacing: snapshot) else { return clipboardChanged }
+        defer {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                restorePasteboardIfUnchanged(snapshot, expectedChangeCount: revision, expectedText: newText)
+            }
+        }
         let pasteKey = letterKeyCode("v", flags: .maskCommand) ?? 9
 
-        func performSelectAllAndPaste() -> Bool {
+        func performSelectAllAndPaste() -> DraftReplaceResult? {
+            if let stop = interruption(clipboard: revision) { return stop }
             guard Keyboard.pressUnlessInteracted(selectAllKey, flags: .maskCommand, pid: pid, since: started) else {
-                return false
+                return .cancelledForTyping
             }
             usleep(75_000)
+            if let stop = interruption(clipboard: revision) { return stop }
             return Keyboard.pressUnlessInteracted(pasteKey, flags: .maskCommand, pid: pid, since: started)
+                ? nil : .cancelledForTyping
         }
 
-        guard performSelectAllAndPaste() else {
-            restorePasteboardIfUnchanged(snapshot, expectedChangeCount: changeCountAfterWrite)
-            return .cancelledForTyping
-        }
-
-        var verified = CodexControlWait.until(timeout: 0.85) {
-            ComposerText.matchesReplacedDraft(live: currentLiveText(), expected: newText)
-        }
-
-        if !verified && !Keyboard.userInteracted(since: started) {
-            // If the first Cmd+A/Cmd+V did not take (e.g., focus settled late on an Electron webview),
-            // click-focus the composer once and retry paste before falling back to AXValue write.
+        if let stop = performSelectAllAndPaste() { return stop }
+        if !verified(within: 0.85) {
+            if let stop = interruption(clipboard: revision, requireFocus: false) { return stop }
             if clickFocusComposer(composer, pid: pid, since: started) {
-                if performSelectAllAndPaste() {
-                    verified = CodexControlWait.until(timeout: 0.75) {
-                        ComposerText.matchesReplacedDraft(live: currentLiveText(), expected: newText)
-                    }
-                }
+                if let stop = performSelectAllAndPaste() { return stop }
+                if verified(within: 0.75) { return .replaced(previousText: currentText) }
+            }
+
+            if let stop = interruption(clipboard: revision) { return stop }
+            let status = AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, newText as CFString)
+            guard status == .success, verified(within: 0.4) else {
+                return .failed("Could not verify replaced prompt text in \(host.shortLabel)")
             }
         }
-
-        if !verified && !Keyboard.userInteracted(since: started) {
-            // Fallback for hosts/fields where AXValue is directly settable.
-            let target = locateComposerOnce(in: window, host: host, pid: pid, models: models) ?? composer
-            let status = AXUIElementSetAttributeValue(target, kAXValueAttribute as CFString, newText as CFString)
-            if status == .success {
-                verified = CodexControlWait.until(timeout: 0.4) {
-                    ComposerText.matchesReplacedDraft(live: currentLiveText(), expected: newText)
-                }
-            }
-        }
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            restorePasteboardIfUnchanged(snapshot, expectedChangeCount: changeCountAfterWrite)
-        }
-
-        guard verified else {
-            return .failed("Could not verify replaced prompt text in \(host.shortLabel)")
-        }
-        Log.info("draft-replace host=\(host.rawValue) before-chars=\(currentText.count) after-chars=\(newText.count)")
         return .replaced(previousText: currentText)
     }
 
@@ -658,12 +674,14 @@ enum DesktopPromptBridge {
     }
 
     private struct PasteboardSnapshot {
+        let changeCount: Int
         let items: [[NSPasteboard.PasteboardType: Data]]
     }
 
     private static func capturePasteboard() -> PasteboardSnapshot {
         DispatchQueue.main.sync {
             let pb = NSPasteboard.general
+            let changeCount = pb.changeCount
             let items: [[NSPasteboard.PasteboardType: Data]] = (pb.pasteboardItems ?? []).map { item in
                 var dict: [NSPasteboard.PasteboardType: Data] = [:]
                 for type in item.types {
@@ -673,7 +691,29 @@ enum DesktopPromptBridge {
                 }
                 return dict
             }
-            return PasteboardSnapshot(items: items)
+            return PasteboardSnapshot(changeCount: changeCount, items: items)
+        }
+    }
+
+    private static func stageDraft(_ text: String, replacing snapshot: PasteboardSnapshot) -> Int? {
+        DispatchQueue.main.sync {
+            let pb = NSPasteboard.general
+            guard pb.changeCount == snapshot.changeCount else { return nil }
+            let cleared = pb.clearContents()
+            guard pb.changeCount == cleared, pb.setString(text, forType: .string) else {
+                restorePasteboardIfUnchanged(snapshot, expectedChangeCount: cleared)
+                return nil
+            }
+            let revision = pb.changeCount
+            guard pb.string(forType: .string) == text, pb.changeCount == revision else { return nil }
+            return revision
+        }
+    }
+
+    private static func ownsPasteboard(_ revision: Int, text: String) -> Bool {
+        DispatchQueue.main.sync {
+            let pb = NSPasteboard.general
+            return pb.changeCount == revision && pb.string(forType: .string) == text && pb.changeCount == revision
         }
     }
 
@@ -693,10 +733,15 @@ enum DesktopPromptBridge {
         }
     }
 
-    private static func restorePasteboardIfUnchanged(_ snapshot: PasteboardSnapshot, expectedChangeCount: Int) {
+    private static func restorePasteboardIfUnchanged(
+        _ snapshot: PasteboardSnapshot, expectedChangeCount: Int, expectedText: String? = nil
+    ) {
         let work = {
             let pb = NSPasteboard.general
             guard pb.changeCount == expectedChangeCount else { return }
+            if let expectedText, pb.string(forType: .string) != expectedText || pb.changeCount != expectedChangeCount {
+                return
+            }
             pb.clearContents()
             let restoredItems: [NSPasteboardItem] = snapshot.items.compactMap { dict in
                 guard !dict.isEmpty else { return nil }

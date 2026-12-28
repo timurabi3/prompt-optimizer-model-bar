@@ -72,6 +72,8 @@ Drag any empty area of the toolbar to move it. The toolbar follows its host wind
 
 Start with a rough draft, click **Optimize Prompt**, review the rewrite, then click **Apply to Codex**. The rewritten prompt lands back in the composer, ready to review and send.
 
+If you edit the composer before applying, review the new draft before choosing **Overwrite**. Another edit prompts you again. **Restore Original** brings back the text you replaced, including any edits you confirmed. If you type after applying, Restore leaves your newer draft in place.
+
 <p align="center">
   <img src="docs/assets/demo-codex-prompt-optimization.gif" alt="A rough webhook retry request is rewritten into a structured prompt and applied to the unsent Codex draft" width="100%" />
 </p>

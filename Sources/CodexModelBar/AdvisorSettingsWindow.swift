@@ -67,6 +67,7 @@ final class AdvisorSettingsWindowController: NSWindowController, NSComboBoxDeleg
     private let agyPathField = NSTextField()
     private let statusLabel = NSTextField(wrappingLabelWithString: "Checking available AI providers…")
     private let testStatusLabel = NSTextField(wrappingLabelWithString: "")
+    private var activeTest: (id: UUID, section: TaskSection, message: String)?
     private let scrollView = NSScrollView()
     private let settingsStack = NSStackView()
 
@@ -204,7 +205,7 @@ final class AdvisorSettingsWindowController: NSWindowController, NSComboBoxDeleg
         let fitting = settingsStack.fittingSize
         if fitting.width > 0 && fitting.height > 0 {
             let availableHeight = (window.screen ?? NSScreen.main)?.visibleFrame.height ?? 800
-            window.setContentSize(NSSize(width: max(700, fitting.width + 54), height: min(fitting.height + 32, availableHeight - 80)))
+            window.setContentSize(NSSize(width: max(700, fitting.width + 54), height: min(fitting.height + 88, availableHeight - 80)))
         }
     }
 
@@ -217,7 +218,6 @@ final class AdvisorSettingsWindowController: NSWindowController, NSComboBoxDeleg
         contentView.addSubview(scrollView)
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
         ])
@@ -297,9 +297,13 @@ final class AdvisorSettingsWindowController: NSWindowController, NSComboBoxDeleg
 
         testStatusLabel.font = .systemFont(ofSize: 11)
         testStatusLabel.textColor = .secondaryLabelColor
-        testStatusLabel.preferredMaxLayoutWidth = 630
+        testStatusLabel.preferredMaxLayoutWidth = 530
+        testStatusLabel.maximumNumberOfLines = 3
+        testStatusLabel.cell?.truncatesLastVisibleLine = true
+        testStatusLabel.isSelectable = true
+        testStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let miscStack = NSStackView(views: [credGrid, includeContextCheckbox, utilRow, testStatusLabel])
+        let miscStack = NSStackView(views: [credGrid, includeContextCheckbox, utilRow])
         miscStack.orientation = .vertical
         miscStack.alignment = .leading
         miscStack.spacing = 9
@@ -311,10 +315,25 @@ final class AdvisorSettingsWindowController: NSWindowController, NSComboBoxDeleg
         saveBtn.keyEquivalent = "\r"
         let cancelBtn = NSButton(title: "Cancel", target: self, action: #selector(cancelClose))
         cancelBtn.keyEquivalent = "\u{1b}"
-        let bottomRow = NSStackView(views: [NSView(), cancelBtn, saveBtn])
+        // Keep the result of a Test, Refresh or keyboard Save in view while scrolling.
+        let bottomRow = NSStackView(views: [testStatusLabel, NSView(), cancelBtn, saveBtn])
         bottomRow.orientation = .horizontal
         bottomRow.spacing = 10
-        rootStack.addArrangedSubview(bottomRow)
+        bottomRow.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(bottomRow)
+        let separator = NSBox()
+        separator.boxType = .separator
+        separator.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(separator)
+        NSLayoutConstraint.activate([
+            separator.topAnchor.constraint(equalTo: scrollView.bottomAnchor),
+            separator.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            bottomRow.topAnchor.constraint(equalTo: separator.bottomAnchor, constant: 12),
+            bottomRow.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 18),
+            bottomRow.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -18),
+            bottomRow.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -14),
+        ])
 
         for view in rootStack.arrangedSubviews {
             view.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
@@ -438,6 +457,8 @@ final class AdvisorSettingsWindowController: NSWindowController, NSComboBoxDeleg
     }
 
     private func loadValues() {
+        activeTest = nil
+        testStatusLabel.stringValue = ""
         applyConfig(AdvisorPreferences.evaluationConfig, to: evalControls)
         applyConfig(AdvisorPreferences.optimizationConfig, to: optControls)
         includeContextCheckbox.state = AdvisorPreferences.includeConversationContext ? .on : .off
@@ -465,6 +486,10 @@ final class AdvisorSettingsWindowController: NSWindowController, NSComboBoxDeleg
 
     private func applyProviderChange(for controls: TaskSectionControls, to newProvider: AdvisorProvider) {
         invalidateRefresh(for: controls)
+        if let test = activeTest, test.section == controls.section {
+            if testStatusLabel.stringValue == test.message { testStatusLabel.stringValue = "" }
+            activeTest = nil
+        }
         let oldProvider = controls.provider
         controls.provider = newProvider
 
@@ -713,7 +738,10 @@ final class AdvisorSettingsWindowController: NSWindowController, NSComboBoxDeleg
         let controls = sender.tag == 0 ? evalControls : optControls
         let config = currentConfig(from: controls)
         let label = controls.section == .evaluation ? "Evaluation" : "Optimization"
-        testStatusLabel.stringValue = "Testing \(label) (\(config.provider.shortName) · \(config.resolvedModelID))…"
+        let requestID = UUID()
+        let message = "Testing \(label) (\(config.provider.shortName) · \(config.resolvedModelID))…"
+        activeTest = (requestID, controls.section, message)
+        testStatusLabel.stringValue = message
         let req = GeminiCompletionRequest(
             systemPrompt: "Respond with JSON: {\"status\":\"ok\"}",
             userPrompt: "Health check. Return {\"status\":\"ok\"}.",
@@ -722,12 +750,20 @@ final class AdvisorSettingsWindowController: NSWindowController, NSComboBoxDeleg
             expectJSON: true
         )
         geminiClient.complete(req) { [weak self] result in
+            guard let self, self.activeTest?.id == requestID else { return }
+            self.activeTest = nil
+            guard self.testStatusLabel.stringValue == message else { return }
+            guard self.currentConfig(from: controls) == config else {
+                self.testStatusLabel.stringValue = ""
+                return
+            }
             switch result {
             case .success(let resp):
-                self?.testStatusLabel.stringValue = "\(label) OK: \(resp.modelUsed) via \(resp.transportUsed) in \(String(format: "%.2fs", resp.latencySeconds))"
+                self.testStatusLabel.stringValue = "\(label) OK: \(resp.modelUsed) via \(resp.transportUsed) in \(String(format: "%.2fs", resp.latencySeconds))"
             case .failure(let err):
-                self?.testStatusLabel.stringValue = "\(label) Failed: \(err.localizedDescription)"
+                self.testStatusLabel.stringValue = "\(label) Failed: \(err.localizedDescription)"
             }
+            self.activeTest = (requestID, controls.section, self.testStatusLabel.stringValue)
         }
     }
 
@@ -811,11 +847,13 @@ final class AdvisorSettingsWindowController: NSWindowController, NSComboBoxDeleg
             promptBar.setEnabled(checkbox.state == .on, for: host)
         }
         AdvisorPreferences.promptBarSettings = promptBar
+        activeTest = nil
         window?.close()
         onSettingsSaved?()
     }
 
     @objc private func cancelClose() {
+        activeTest = nil
         window?.close()
     }
 
