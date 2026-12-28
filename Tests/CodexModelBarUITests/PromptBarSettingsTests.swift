@@ -61,6 +61,34 @@ final class PromptBarSettingsTests: XCTestCase {
         XCTAssertTrue(AdvisorPreferences.isPromptBarEnabled(for: .antigravityIDE))
     }
 
+    func testFailedKeyWriteLeavesOtherPreferencesUnchangedAndAllowsRetry() {
+        var shouldSave = false
+        var attempts = 0
+        let settings = AdvisorSettingsWindowController(
+            geminiClient: GeminiClient(credentialReader: { _ in nil }, agyPathProvider: { nil }),
+            keyReader: { _ in nil },
+            keyWriter: { _, _ in
+                attempts += 1
+                return shouldSave
+            },
+            keyDeleter: { _ in true }
+        )
+        controllers.append(settings)
+        settings.setPromptBarCheckboxForTesting(false, host: .codex)
+        settings.enterKeyForTesting("fixture", provider: .deepseek)
+        settings.saveForTesting()
+
+        XCTAssertEqual(attempts, 1)
+        XCTAssertTrue(AdvisorPreferences.isPromptBarEnabled(for: .codex))
+        XCTAssertFalse(settings.isPromptBarCheckboxOnForTesting(.codex))
+
+        shouldSave = true
+        settings.saveForTesting()
+        XCTAssertEqual(attempts, 2)
+        XCTAssertFalse(AdvisorPreferences.isPromptBarEnabled(for: .codex))
+        XCTAssertFalse(makeSettings().isPromptBarCheckboxOnForTesting(.codex))
+    }
+
     func testAnUnsavedSwitchChangesNothing() {
         let settings = makeSettings()
 

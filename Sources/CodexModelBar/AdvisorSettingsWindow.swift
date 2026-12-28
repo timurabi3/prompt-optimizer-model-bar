@@ -28,6 +28,7 @@ final class AdvisorSettingsWindowController: NSWindowController, NSComboBoxDeleg
         let keyButton = NSButton(title: "API Key…", target: nil, action: nil)
         let transportPopup = NSPopUpButton()
         let modelCombo = NSComboBox()
+        var modelRefresh: (id: UUID, message: String)?
         let refreshButton = NSButton(title: "Refresh", target: nil, action: nil)
         let effortControl = NSSegmentedControl(
             labels: GeminiReasoningLevel.allCases.map(\.displayName),
@@ -132,6 +133,11 @@ final class AdvisorSettingsWindowController: NSWindowController, NSComboBoxDeleg
 
     var promptBarCheckboxHostsForTesting: [TargetHostApp] {
         TargetHostApp.allCases.filter { promptBarCheckboxes[$0] != nil }
+    }
+
+    func enterKeyForTesting(_ value: String, provider: AdvisorProvider) {
+        selectProviderItem(provider, in: keyProviderPopup)
+        apiKeyField.stringValue = value
     }
 
     func saveForTesting() { saveAndClose() }
@@ -444,6 +450,7 @@ final class AdvisorSettingsWindowController: NSWindowController, NSComboBoxDeleg
     }
 
     private func applyConfig(_ config: GeminiTaskConfiguration, to controls: TaskSectionControls) {
+        invalidateRefresh(for: controls)
         controls.provider = config.provider
         selectProviderItem(config.provider, in: controls.providerPopup)
         selectTransport(config.transport, in: controls.transportPopup)
@@ -457,6 +464,7 @@ final class AdvisorSettingsWindowController: NSWindowController, NSComboBoxDeleg
     }
 
     private func applyProviderChange(for controls: TaskSectionControls, to newProvider: AdvisorProvider) {
+        invalidateRefresh(for: controls)
         let oldProvider = controls.provider
         controls.provider = newProvider
 
@@ -673,17 +681,31 @@ final class AdvisorSettingsWindowController: NSWindowController, NSComboBoxDeleg
         updateProviderDependentControls(for: controls)
     }
 
+    private func invalidateRefresh(for controls: TaskSectionControls) {
+        if let pending = controls.modelRefresh, testStatusLabel.stringValue == pending.message {
+            testStatusLabel.stringValue = ""
+        }
+        controls.modelRefresh = nil
+    }
+
     @objc private func refreshModelsClicked(_ sender: NSButton) {
         let controls = sender.tag == 0 ? evalControls : optControls
         let sectionName = controls.section == .evaluation ? "Evaluation" : "Optimization"
-        testStatusLabel.stringValue = "Fetching \(controls.provider.shortName) models for \(sectionName)…"
-        geminiClient.inspectProviderModels(
-            provider: controls.provider,
-            endpointURL: controls.endpointField.stringValue
-        ) { [weak self] models in
-            guard let self else { return }
+        let provider = controls.provider
+        let endpoint = controls.endpointField.stringValue
+        let requestID = UUID()
+        let message = "Fetching \(provider.shortName) models for \(sectionName)…"
+        controls.modelRefresh = (requestID, message)
+        testStatusLabel.stringValue = message
+        geminiClient.inspectProviderModels(provider: provider, endpointURL: endpoint) { [weak self] models in
+            guard let self, controls.modelRefresh?.id == requestID else { return }
+            let showResult = self.testStatusLabel.stringValue == message
+            self.invalidateRefresh(for: controls)
+            guard controls.provider == provider, controls.endpointField.stringValue == endpoint else { return }
             self.populateModelList(for: controls, extraDiscovered: models)
-            self.testStatusLabel.stringValue = "Loaded \(models.count) \(controls.provider.shortName) model option(s) for \(sectionName)."
+            if showResult {
+                self.testStatusLabel.stringValue = "Loaded \(models.count) \(provider.shortName) model option(s) for \(sectionName)."
+            }
         }
     }
 
@@ -772,6 +794,14 @@ final class AdvisorSettingsWindowController: NSWindowController, NSComboBoxDeleg
     }
 
     @objc private func saveAndClose() {
+        // A failed credential write must leave the other preferences untouched.
+        let enteredKey = apiKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !enteredKey.isEmpty, let account = KeychainStore.account(for: selectedKeyProvider) {
+            guard keyWriter(enteredKey, account) else {
+                testStatusLabel.stringValue = "Could not save \(selectedKeyProvider.shortName) key to macOS Keychain. Settings were not saved."
+                return
+            }
+        }
         AdvisorPreferences.evaluationConfig = currentConfig(from: evalControls)
         AdvisorPreferences.optimizationConfig = currentConfig(from: optControls)
         AdvisorPreferences.includeConversationContext = includeContextCheckbox.state == .on
@@ -781,13 +811,6 @@ final class AdvisorSettingsWindowController: NSWindowController, NSComboBoxDeleg
             promptBar.setEnabled(checkbox.state == .on, for: host)
         }
         AdvisorPreferences.promptBarSettings = promptBar
-        let enteredKey = apiKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !enteredKey.isEmpty, let account = KeychainStore.account(for: selectedKeyProvider) {
-            guard keyWriter(enteredKey, account) else {
-                testStatusLabel.stringValue = "Could not save \(selectedKeyProvider.shortName) key to macOS Keychain."
-                return
-            }
-        }
         window?.close()
         onSettingsSaved?()
     }

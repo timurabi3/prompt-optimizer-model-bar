@@ -54,6 +54,12 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 ditto "$BIN_DIR/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
 cp "$BIN_DIR/CodexModelBar" "$APP/Contents/MacOS/CodexModelBar"
+# Remove local source paths from the debug map before the final code signature.
+/usr/bin/strip -S "$APP/Contents/MacOS/CodexModelBar"
+if LC_ALL=C grep -aq '/Users/' "$APP/Contents/MacOS/CodexModelBar"; then
+  echo "Unexpected home directory in the release binary" >&2
+  exit 1
+fi
 cp "$OUT/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp LICENSE LICENSING.md "$APP/Contents/Resources/"
 cp Resources/setup-claude.sh "$APP/Contents/Resources/"
