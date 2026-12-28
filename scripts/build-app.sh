@@ -66,6 +66,12 @@ cp Resources/setup-claude.sh "$APP/Contents/Resources/"
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD_NUMBER/" -e "s/__BUNDLE_ID__/$BUNDLE_ID/" \
   Resources/Info.plist > "$APP/Contents/Info.plist"
 
+# Sparkle and the checkout can carry the build account's restrictive umask.
+# Normalize only the staged bundle. Keep symlink targets outside the tree untouched.
+find "$APP" -type d -exec chmod 755 {} +
+find "$APP" -type f -exec chmod u+rwX,go+rX,go-w {} +
+umask 022
+
 echo "==> Signing with \"$SIGN_ID\""
 SIGN_FLAGS=(--timestamp=none)
 if [[ "$SIGN_ID" == "Apple Development"* ]]; then SIGN_FLAGS+=(--options runtime); fi
@@ -78,6 +84,10 @@ for component in "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupda
   codesign --force "${SIGN_FLAGS[@]}" --sign "$SIGN_ID" "$component"
 done
 codesign --verify --deep --strict "$APP"
+if [[ -n "$(find "$APP" \( -type f ! -perm -004 -o -type d ! -perm -005 \) -print -quit)" ]]; then
+  echo "Bundle includes files accessible only to the build account" >&2
+  exit 1
+fi
 "$APP/Contents/MacOS/CodexModelBar" --check-packaged-launch
 # The release signer verifies this archive's hash against its exact source commit.
 ditto -c -k --keepParent "$APP" "$OUT/CodexModelBar-prebuilt.zip"

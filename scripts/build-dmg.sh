@@ -11,7 +11,20 @@ APP_NAME="Codex Model Bar.app"
 OUT="${CODEX_MODEL_BAR_BUILD_ROOT:-$ROOT}/build.noindex"
 STAGING="$OUT/dmg-staging"
 BG_DIR="$OUT/dmg-bg"
-RW_DMG="$OUT/PromptOptimizerModelBar-rw.dmg"
+# Finder records the writable image's path in the background alias.
+# Keep both the checkout and the developer's home out of the shipped metadata.
+[[ ! -e "/Volumes/$VOL_NAME" ]] || { echo "Eject the existing $VOL_NAME volume first" >&2; exit 1; }
+IMAGE_WORK="$(mktemp -d /private/tmp/PromptOptimizer.XXXXXXXX)"
+RW_DMG="$IMAGE_WORK/installer.dmg"
+DEV=""
+cleanup_image() {
+  if [[ -n "${DEV:-}" ]] && hdiutil info | grep -q "^$DEV[[:space:]]"; then
+    hdiutil detach "$DEV" >/dev/null 2>&1 || return 1
+  fi
+  rm -f "$RW_DMG"
+  rmdir "$IMAGE_WORK" 2>/dev/null || true
+}
+trap cleanup_image EXIT
 FINAL_DMG="$OUT/PromptOptimizerModelBar-macOS-universal.dmg"
 FINAL_ZIP="$OUT/PromptOptimizerModelBar-macOS-universal.zip"
 CHECKSUMS="$OUT/SHA256SUMS.txt"
@@ -52,13 +65,6 @@ DEV="$(printf '%s\n' "$ATTACH_OUT" | awk '/^\/dev\// {print $1; exit}')"
 MOUNT="$(printf '%s\n' "$ATTACH_OUT" | awk -F'\t' '/\/Volumes\// {print $NF; exit}')"
 [[ -n "$DEV" && -d "$MOUNT" ]] || { echo "Failed to attach $RW_DMG" >&2; exit 1; }
 
-cleanup_mount() {
-  if [[ -n "${DEV:-}" ]] && hdiutil info | grep -q "^$DEV[[:space:]]"; then
-    hdiutil detach "$DEV" -force >/dev/null 2>&1 || true
-  fi
-}
-trap cleanup_mount EXIT
-
 chflags hidden "$MOUNT/.background" 2>/dev/null || true
 if [[ -f "$MOUNT/.VolumeIcon.icns" && -x /usr/bin/SetFile ]]; then
   /usr/bin/SetFile -c icnC "$MOUNT/.VolumeIcon.icns" 2>/dev/null || true
@@ -90,12 +96,22 @@ end tell
 APPLESCRIPT
 
 sync
+# Check Finder metadata before compressing the image.
+python3 - "$MOUNT/.DS_Store" <<'PYTHON'
+from pathlib import Path
+import sys
+data = Path(sys.argv[1]).read_bytes()
+for path in ("Users/", "Users:"):
+    if any(path.encode(codec) in data for codec in ("utf-8", "utf-16-le", "utf-16-be")):
+        raise SystemExit("Local home directory found in disk image metadata")
+if b"dmg-background.tiff" not in data:
+    raise SystemExit("The installer background is missing from Finder metadata")
+PYTHON
 hdiutil detach "$DEV" >/dev/null
-trap - EXIT
+DEV=""
 
 echo "==> Compressing & verifying final UDZO DMG"
 hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "$FINAL_DMG" >/dev/null
-rm -f "$RW_DMG"
 hdiutil verify "$FINAL_DMG" >/dev/null
 
 echo "==> Creating universal ZIP archive & SHA-256 checksums"
